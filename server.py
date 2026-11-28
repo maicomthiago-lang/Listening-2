@@ -359,14 +359,22 @@ def status():
 @app.get("/api/download")
 def download_media():
     source_url = (request.args.get("url") or "").strip()
+    title = (request.args.get("title") or "").strip()[:200]
+    artist = (request.args.get("artist") or "").strip()[:120]
     kind = (request.args.get("kind") or "audio").strip().lower()
     try:
         quality = int(request.args.get("quality", "2160"))
     except ValueError:
         quality = 2160
 
-    if not _youtube_url_is_valid(source_url):
+    if source_url and not _youtube_url_is_valid(source_url):
         return jsonify(error="Cole uma URL https válida de vídeo do YouTube.", code="invalid_source"), 400
+    if not source_url:
+        search_query = " ".join(part for part in (artist, title) if part).strip()
+        if not search_query:
+            return jsonify(error="Informe o t\u00edtulo ou a URL do v\u00eddeo.", code="missing_source"), 400
+        source_url = f"ytsearch1:{search_query}"
+
     if kind not in {"audio", "video"}:
         return jsonify(error="Escolha áudio ou vídeo.", code="invalid_format"), 400
 
