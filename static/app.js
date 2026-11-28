@@ -14,7 +14,7 @@ const downloadApiUrl = (source, kind, quality) => {
   return url.toString();
 };
 
-const CAPTURE_DURATION_MS = 8000;
+const CAPTURE_DURATION_MS = 10000;
 const CONTINUOUS_DELAY_MS = 2500;
 const TARGET_SAMPLE_RATE = 16000;
 const SILENCE_RMS_THRESHOLD = 0.002;
