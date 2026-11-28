@@ -42,6 +42,37 @@ class ServerTestCase(unittest.TestCase):
 
         return types.SimpleNamespace(YoutubeDL=FakeYoutubeDL)
 
+    def test_video_download_caps_at_4k_and_prefers_best_available_resolution(self):
+        fake_ffmpeg = types.SimpleNamespace(get_ffmpeg_exe=lambda: "ffmpeg")
+        with tempfile.TemporaryDirectory() as directory, patch.dict(
+            sys.modules, {"imageio_ffmpeg": fake_ffmpeg}
+        ):
+            options = server._download_options("video", 2160, Path(directory))
+
+        self.assertIn("[height<=2160][ext=mp4]", options["format"])
+        self.assertEqual(options["format_sort"], ["res", "vcodec:avc", "acodec:m4a"])
+
+    def test_video_download_defaults_to_4k_quality_cap(self):
+        fake_module = self._fake_yt_dlp("mp4", 32)
+        selected_qualities = []
+
+        def fake_options(_kind, quality, directory):
+            selected_qualities.append(quality)
+            return {"outtmpl": str(directory / "%(title)s.%(ext)s")}
+
+        with patch.dict(sys.modules, {"yt_dlp": fake_module}), patch(
+            "server._download_options", side_effect=fake_options
+        ):
+            response = self.client.get(
+                "/api/download",
+                query_string={"url": "https://www.youtube.com/watch?v=example", "kind": "video"},
+                buffered=True,
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(selected_qualities, [2160])
+        response.close()
+
     def test_download_rejects_non_youtube_url(self):
         response = self.client.get("/api/download", query_string={"url": "https://example.com/video"})
         self.assertEqual(response.status_code, 400)

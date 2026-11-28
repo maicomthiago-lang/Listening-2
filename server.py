@@ -50,12 +50,13 @@ def _download_options(kind: str, quality: int, directory: Path) -> dict[str, Any
             }],
         }
     else:
-        height = quality if quality in {720, 1080, 1440, 2160} else 1080
+        height = quality if quality in {720, 1080, 1440, 2160} else 2160
         options = {
             "format": (
                 f"bv*[height<={height}][ext=mp4]+ba[ext=m4a]/"
                 f"b[height<={height}][ext=mp4]/b[ext=mp4]"
             ),
+            "format_sort": ["res", "vcodec:avc", "acodec:m4a"],
         }
 
     try:
@@ -360,9 +361,9 @@ def download_media():
     source_url = (request.args.get("url") or "").strip()
     kind = (request.args.get("kind") or "audio").strip().lower()
     try:
-        quality = int(request.args.get("quality", "1080"))
+        quality = int(request.args.get("quality", "2160"))
     except ValueError:
-        quality = 1080
+        quality = 2160
 
     if not _youtube_url_is_valid(source_url):
         return jsonify(error="Cole uma URL https válida de vídeo do YouTube.", code="invalid_source"), 400

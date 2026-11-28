@@ -296,6 +296,12 @@ async function startCapture(sourceType = "microphone") {
   if (state.phase !== "idle") return;
 
   const captureYoutubeTab = sourceType === "youtube-tab";
+  if (!captureYoutubeTab && !window.isSecureContext) {
+    setStatus("Conexão insegura para o microfone", "error");
+    toast("O navegador só libera o microfone em HTTPS ou em localhost. Abra o PWA pelo endereço seguro.");
+    return;
+  }
+
   const captureAvailable = captureYoutubeTab
     ? navigator.mediaDevices?.getDisplayMedia
     : navigator.mediaDevices?.getUserMedia;
@@ -321,7 +327,15 @@ async function startCapture(sourceType = "microphone") {
   updateControls();
   setStatus(captureYoutubeTab ? "Selecione a aba do YouTube…" : "Solicitando microfone…", "listening");
 
+  let context = null;
   try {
+    // Create and resume Web Audio during the click gesture. Some browsers block
+    // AudioContext creation when it happens only after the permission prompt.
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) throw new Error("Este navegador não oferece suporte ao processamento de áudio.");
+    context = new AudioCtx();
+    await context.resume();
+
     const stream = captureYoutubeTab
       ? await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true })
       : await navigator.mediaDevices.getUserMedia({
@@ -341,13 +355,12 @@ async function startCapture(sourceType = "microphone") {
 
     if (currentSession !== state.sessionId) {
       stream.getTracks().forEach((track) => track.stop());
+      await context.close().catch(() => {});
       return;
     }
 
     state.stream = stream;
 
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    const context = new AudioCtx();
     await context.resume();
 
     const source = context.createMediaStreamSource(stream);
@@ -403,10 +416,22 @@ async function startCapture(sourceType = "microphone") {
     state.captureTimer = setTimeout(() => finishCapture(currentSession), CAPTURE_DURATION_MS);
   } catch (err) {
     releaseAudioResources();
+    if (context && context.state !== "closed") {
+      await context.close().catch(() => {});
+    }
     state.phase = "idle";
     updateControls();
     setStatus(captureYoutubeTab ? "Captura da aba indisponível" : "Microfone indisponível", "error");
     const denied = err && (err.name === "NotAllowedError" || err.name === "PermissionDeniedError");
+    const captureError = err?.name === "NotFoundError" || err?.name === "DevicesNotFoundError"
+      ? "Nenhum microfone foi encontrado. Conecte um microfone e tente novamente."
+      : err?.name === "NotReadableError" || err?.name === "TrackStartError"
+        ? "O microfone está ocupado por outro aplicativo ou não pôde ser iniciado. Feche outros apps que o usam e tente novamente."
+        : err?.name === "NotSupportedError"
+          ? "Este navegador ou dispositivo não conseguiu iniciar a captura de áudio. Tente Chrome ou Edge atualizado."
+          : err?.name === "SecurityError"
+            ? "O acesso ao microfone foi bloqueado pelas configurações de segurança do navegador."
+            : null;
     toast(
       err?.name === "NoSharedAudioError"
         ? err.message
@@ -414,9 +439,9 @@ async function startCapture(sourceType = "microphone") {
           ? captureYoutubeTab
             ? "Permita o compartilhamento da aba e do áudio no navegador."
             : "Permita o acesso ao microfone no navegador para identificar músicas."
-          : captureYoutubeTab
+          : captureError || (captureYoutubeTab
             ? "Não foi possível compartilhar essa aba. Tente no Chrome ou Edge com HTTPS."
-            : "Não foi possível acessar o microfone. Verifique o dispositivo ou envie um arquivo de áudio."
+            : "Não foi possível acessar o microfone. Verifique o dispositivo ou envie um arquivo de áudio.")
     );
     if (state.mode === "continuous") {
       setMode("once");
@@ -757,7 +782,11 @@ function populatePresetQuality(kind, selectedValue) {
     fragment.appendChild(opt);
   }
   elements.presetQuality.replaceChildren(fragment);
-  elements.presetQuality.value = options.includes(selectedValue) ? selectedValue : options[0];
+  elements.presetQuality.value = options.includes(selectedValue)
+    ? selectedValue
+    : kind === "video" || kind === "both"
+      ? options[options.length - 1]
+      : options[0];
 }
 
 function loadPreset() {
