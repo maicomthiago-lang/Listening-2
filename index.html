@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b0d12">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/static/icons/icon.svg" type="image/svg+xml">
+  <title>Listen — reconhecimento musical</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <main class="shell">
+    <header class="top">
+      <div class="brand"><i aria-hidden="true">◖</i> LISTEN</div>
+      <div class="status" role="status" aria-live="polite">
+        <span class="dot" id="dot" aria-hidden="true"></span>
+        <span id="status">Pronto para ouvir</span>
+      </div>
+    </header>
+
+    <div id="banner" class="banner hidden" role="alert">
+      <div id="bannerText"></div>
+      <div id="tokenSetup" class="token-setup hidden">
+        <input id="tokenInput" type="password" placeholder="Cole seu token do AudD…" autocomplete="off" aria-label="Token AudD">
+        <button id="saveTokenBtn" class="small primary" type="button">Usar token</button>
+        <button id="demoTokenBtn" class="small" type="button">Usar modo demo (test)</button>
+      </div>
+    </div>
+
+    <section class="hero">
+      <div class="eyebrow">Seu radar musical</div>
+      <h1>Que música está tocando?</h1>
+      <p>Identifique uma faixa pelo microfone, por um arquivo de áudio ou capturando o áudio compartilhado da aba do YouTube.</p>
+
+      <div class="cta-group">
+        <button id="listen" class="listen" type="button">◉ &nbsp; Ouvir agora</button>
+        <button id="youtubeCaptureBtn" class="upload-btn youtube-capture-btn" type="button">Capturar áudio da aba YouTube</button>
+        <button id="cancel" class="cancel-btn hidden" type="button">Cancelar</button>
+        <button id="uploadBtn" class="upload-btn" type="button">Enviar áudio</button>
+        <input id="audioFile" type="file" accept="audio/*" class="hidden">
+      </div>
+      <p class="capture-hint">Para capturar do YouTube, escolha a aba no seletor do navegador e marque <b>Compartilhar áudio da aba</b>.</p>
+
+      <div id="meterWrap" class="meter-wrap hidden" aria-live="off">
+        <div class="meter-head">
+          <span id="meterLabel">Captando áudio ambiente</span>
+          <span id="meterCountdown">8.0s</span>
+        </div>
+        <div id="meterBars" class="bars" aria-hidden="true"></div>
+        <div class="progress-track">
+          <div id="progressFill" class="progress-fill"></div>
+        </div>
+      </div>
+
+      <div class="options" role="group" aria-label="Modo de escuta">
+        <button class="toggle active" id="once" type="button" aria-pressed="true">Ouvir quando eu clicar</button>
+        <button class="toggle" id="continuous" type="button" aria-pressed="false">Escuta contínua</button>
+      </div>
+    </section>
+
+    <section class="card preset-card" aria-labelledby="presetHeading">
+      <div class="card-head">
+        <div>
+          <h2 id="presetHeading">Pré-configuração automática</h2>
+          <p class="sub">Defina antes como organizar cada música identificada automaticamente.</p>
+        </div>
+        <button id="pickBaseDir" class="small primary" type="button">Escolher pasta base…</button>
+      </div>
+
+      <div class="preset-grid">
+        <div class="field">
+          <label for="presetFolder">Nome da pasta</label>
+          <input id="presetFolder" type="text" placeholder="Ex.: Minhas Músicas" value="Listen">
+        </div>
+
+        <div class="field">
+          <label for="presetLayout">Organização</label>
+          <select id="presetLayout">
+            <option value="separate">Pasta separada por música</option>
+            <option value="list">Lista única (mesma pasta)</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label for="presetKind">Formato</label>
+          <select id="presetKind">
+            <option value="audio">Áudio</option>
+            <option value="video">Vídeo</option>
+            <option value="both">Ambos (Áudio + Vídeo)</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label for="presetQuality">Qualidade</label>
+          <select id="presetQuality"></select>
+        </div>
+      </div>
+
+      <div class="preset-footer">
+        <label class="checkbox-row">
+          <input id="presetAutoCreate" type="checkbox" checked>
+          Criar pasta e salvar detalhes automaticamente ao identificar
+        </label>
+        <label class="checkbox-row">
+          <input id="presetOpenYoutube" type="checkbox">
+          Abrir busca no YouTube automaticamente ao identificar
+        </label>
+        <span id="baseDirStatus" class="dir-pill">Nenhuma pasta base selecionada</span>
+      </div>
+
+      <div class="yt-box">
+        <div class="yt-head">
+          <div>
+            <strong>YouTube Premium — Playlist para download offline</strong>
+            <p class="notice" style="margin-top:2px">
+              Adicione automaticamente cada faixa à sua playlist no YouTube. No app do YouTube ou YouTube Music, marque essa playlist como <b>Download offline</b> para baixar automaticamente com YouTube Premium.
+            </p>
+          </div>
+          <div class="yt-head-actions">
+            <span id="ytStatus" class="dir-pill">YouTube desconectado</span>
+            <button id="ytConnectBtn" class="small primary" type="button">Conectar YouTube</button>
+            <button id="ytDisconnectBtn" class="small hidden" type="button">Desconectar</button>
+          </div>
+        </div>
+
+        <div class="yt-controls">
+          <div class="field">
+            <label for="presetYtPlaylist">Nome da playlist no YouTube</label>
+            <input id="presetYtPlaylist" type="text" placeholder="Ex.: Listen — Offline" value="Listen — Offline">
+          </div>
+          <label class="checkbox-row yt-auto-check">
+            <input id="presetAutoYoutubePlaylist" type="checkbox">
+            Adicionar automaticamente à playlist do YouTube ao identificar
+          </label>
+          <div id="ytPlaylistLinks" class="yt-links hidden">
+            <a id="openYtPlaylist" class="small" target="_blank" rel="noopener noreferrer">Abrir playlist no YouTube ↗</a>
+            <a id="openYtMusicPlaylist" class="small" target="_blank" rel="noopener noreferrer">Abrir no YouTube Music ↗</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="grid">
+      <article class="card">
+        <h2>Reconhecimento</h2>
+        <p class="sub">A faixa identificada aparece aqui.</p>
+
+        <div id="empty" class="empty">
+          <div>
+            ♫<br>
+            <strong>Nenhuma música identificada</strong><br>
+            <small>Clique em “Ouvir agora” ou pressione Espaço para começar</small>
+          </div>
+        </div>
+
+        <div id="result" class="hidden">
+          <div class="song">
+            <div class="cover" id="cover">♫</div>
+            <div class="song-info">
+              <strong id="title"></strong>
+              <span id="artist"></span>
+            </div>
+            <div class="meta">
+              <span id="album"></span>
+              <small id="releaseDate"></small>
+            </div>
+          </div>
+
+          <div id="previewWrap" class="preview-wrap hidden">
+            <audio id="previewAudio" controls preload="none"></audio>
+          </div>
+
+          <div class="actions">
+            <button class="small primary" id="addToYtPlaylistBtn" type="button">+ Playlist YouTube</button>
+            <button class="small" id="applyPresetNow" type="button">Criar pasta agora</button>
+            <button class="small primary" id="save" type="button">Baixar audio/video</button>
+            <button class="small" id="copy" type="button">Copiar nome</button>
+            <a class="small" id="youtubeLink" target="_blank" rel="noopener noreferrer">YouTube ↗</a>
+            <a class="small" id="official" target="_blank" rel="noopener noreferrer">Busca oficial ↗</a>
+            <a class="small hidden" id="spotifyLink" target="_blank" rel="noopener noreferrer">Spotify ↗</a>
+            <a class="small hidden" id="appleLink" target="_blank" rel="noopener noreferrer">Apple Music ↗</a>
+            <a class="small hidden" id="auddLink" target="_blank" rel="noopener noreferrer">Página da faixa ↗</a>
+          </div>
+
+          <form class="form hidden" id="saveform">
+            <div class="row">
+              <div class="field">
+                <label for="kind">Formato desejado</label>
+                <select id="kind">
+                  <option value="audio">Áudio</option>
+                  <option value="video">Vídeo</option>
+                </select>
+              </div>
+              <div class="field hidden" id="qualitywrap">
+                <label for="quality">Qualidade máxima</label>
+                <select id="quality">
+                  <option>720p</option>
+                  <option>1080p</option>
+                  <option>1440p</option>
+                  <option>2160p (4K)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="folder">Nome da pasta</label>
+              <input id="folder" required>
+            </div>
+
+            <div class="field">
+              <label for="source">URL do video do YouTube</label>
+              <input id="source" type="url" placeholder="https://www.youtube.com/watch?v=..." required>
+            </div>
+
+            <label class="checkbox-row">
+              <input id="saveNotes" type="checkbox" checked>
+              Salvar arquivo <code>detalhes.txt</code> com metadados e links dentro da pasta
+            </label>
+
+            <button class="small primary" id="saveSubmit" type="submit">Baixar audio/video</button>
+            <p class="notice">
+              O servidor usa yt-dlp para baixar audio ou video. Na Vercel, arquivos acima de 4 MiB exigem um backend proprio configurado em LISTEN_DOWNLOAD_API_BASE. Salve apenas conteudo que voce tenha direito de baixar.
+            </p>
+          </form>
+        </div>
+      </article>
+
+      <aside class="card">
+        <div class="card-head">
+          <div>
+            <h2>Últimas identificações</h2>
+            <p class="sub">Salvas localmente neste navegador</p>
+          </div>
+          <div class="history-head-actions">
+            <button id="downloadHistory" class="small ghost hidden" type="button">⬇ Baixar lista</button>
+            <button id="clearHistory" class="small ghost hidden" type="button">Limpar</button>
+          </div>
+        </div>
+        <div id="history" class="history">
+          <div class="empty" style="height:120px">Sua lista aparecerá aqui.</div>
+        </div>
+      </aside>
+    </section>
+
+    <p class="notice footer-notice">
+      O reconhecimento requer uma chave AudD configurada no servidor. A captura usa o microfone apenas com sua permissão.
+    </p>
+  </main>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  <script>window.LISTEN_DOWNLOAD_API_BASE = "";</script>
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>
