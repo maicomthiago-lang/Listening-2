@@ -19,6 +19,12 @@
       </div>
     </header>
 
+    <nav class="main-menu" aria-label="Menu principal">
+      <button id="menuListen" class="menu-button active" type="button" aria-current="page">Ouvir</button>
+      <button id="menuDownloads" class="menu-button" type="button">Downloads</button>
+      <button id="menuSettings" class="menu-button" type="button">Configurações</button>
+    </nav>
+
     <div id="banner" class="banner hidden" role="alert">
       <div id="bannerText"></div>
       <div id="tokenSetup" class="token-setup hidden">
@@ -28,7 +34,7 @@
       </div>
     </div>
 
-    <section class="hero">
+    <section class="hero" id="listenPanel">
       <div class="eyebrow">Seu radar musical</div>
       <h1>Que música está tocando?</h1>
       <p>Identifique uma faixa pelo microfone, por um arquivo de áudio ou capturando o áudio compartilhado da aba do YouTube.</p>
@@ -45,7 +51,7 @@
       <div id="meterWrap" class="meter-wrap hidden" aria-live="off">
         <div class="meter-head">
           <span id="meterLabel">Captando áudio ambiente</span>
-          <span id="meterCountdown">8.0s</span>
+          <span id="meterCountdown">10.0s</span>
         </div>
         <div id="meterBars" class="bars" aria-hidden="true"></div>
         <div class="progress-track">
@@ -59,7 +65,7 @@
       </div>
     </section>
 
-    <section class="card preset-card" aria-labelledby="presetHeading">
+    <section id="settingsPanel" class="card preset-card hidden" aria-labelledby="presetHeading">
       <div class="card-head">
         <div>
           <h2 id="presetHeading">Pré-configuração automática</h2>
@@ -141,7 +147,42 @@
       </div>
     </section>
 
-    <section class="grid">
+    <section id="downloadsPanel" class="card download-panel hidden" aria-labelledby="downloadsHeading">
+      <div class="card-head">
+        <div>
+          <h2 id="downloadsHeading">Downloads</h2>
+          <p class="sub">Baixe áudio ou vídeo do YouTube. Vídeos tentam 4K e usam a melhor qualidade disponível.</p>
+        </div>
+      </div>
+      <form id="downloadForm" class="form download-form">
+        <div class="row">
+          <div class="field download-url-field">
+            <label for="downloadUrl">URL do vídeo do YouTube</label>
+            <input id="downloadUrl" type="url" placeholder="https://www.youtube.com/watch?v=..." required>
+          </div>
+          <div class="field">
+            <label for="downloadKind">Formato</label>
+            <select id="downloadKind">
+              <option value="video" selected>Vídeo MP4</option>
+              <option value="audio">Áudio MP3</option>
+            </select>
+          </div>
+          <div class="field" id="downloadQualityWrap">
+            <label for="downloadQuality">Qualidade máxima</label>
+            <select id="downloadQuality">
+              <option value="720">720p</option>
+              <option value="1080">1080p</option>
+              <option value="1440">1440p</option>
+              <option value="2160" selected>2160p (4K)</option>
+            </select>
+          </div>
+        </div>
+        <button id="downloadSubmit" class="small primary" type="submit">Baixar vídeo</button>
+        <p class="notice">O arquivo será baixado pelo navegador. Salve apenas conteúdo que você tenha direito de baixar.</p>
+      </form>
+    </section>
+
+    <section class="grid" id="resultsPanel">
       <article class="card">
         <h2>Reconhecimento</h2>
         <p class="sub">A faixa identificada aparece aqui.</p>
@@ -198,7 +239,7 @@
                   <option>720p</option>
                   <option>1080p</option>
                   <option>1440p</option>
-                  <option>2160p (4K)</option>
+                  <option selected>2160p (4K)</option>
                 </select>
               </div>
             </div>
@@ -209,8 +250,8 @@
             </div>
 
             <div class="field">
-              <label for="source">URL do video do YouTube</label>
-              <input id="source" type="url" placeholder="https://www.youtube.com/watch?v=..." required>
+              <label for="source">URL do vídeo do YouTube (opcional — busca automática se vazio)</label>
+              <input id="source" type="url" placeholder="https://www.youtube.com/watch?v=... (ou deixe vazio)">
             </div>
 
             <label class="checkbox-row">
@@ -233,7 +274,7 @@
             <p class="sub">Salvas localmente neste navegador</p>
           </div>
           <div class="history-head-actions">
-            <button id="downloadHistory" class="small ghost hidden" type="button">⬇ Baixar lista</button>
+            <button id="downloadHistory" class="small ghost hidden" type="button" title="Baixar apenas a lista de identificações em texto (.txt)">⬇ Baixar lista</button>
             <button id="clearHistory" class="small ghost hidden" type="button">Limpar</button>
           </div>
         </div>

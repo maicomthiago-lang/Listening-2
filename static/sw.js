@@ -1,4 +1,4 @@
-const CACHE_NAME = "listen-shell-v2";
+const CACHE_NAME = "listen-shell-v6";
 const APP_SHELL = [
   "/",
   "/manifest.webmanifest",
@@ -41,6 +41,14 @@ self.addEventListener("fetch", event => {
   }
 
   if (url.pathname.startsWith("/static/") || url.pathname === "/manifest.webmanifest") {
-    event.respondWith(caches.match(request).then(cached => cached || fetch(request)));
+    event.respondWith(
+      fetch(request).then(async response => {
+        if (response.ok) {
+          const cache = await caches.open(CACHE_NAME);
+          await cache.put(request, response.clone());
+        }
+        return response;
+      }).catch(() => caches.match(request))
+    );
   }
 });
