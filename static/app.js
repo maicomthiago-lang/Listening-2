@@ -100,6 +100,10 @@ const elements = {
   appleLink: $("#appleLink"),
   auddLink: $("#auddLink"),
   pickBaseDir: $("#pickBaseDir"),
+  clearBaseDir: $("#clearBaseDir"),
+  openFolderSettings: $("#openFolderSettings"),
+  openFolderDownloads: $("#openFolderDownloads"),
+  openFolderHistory: $("#openFolderHistory"),
   presetFolder: $("#presetFolder"),
   presetLayout: $("#presetLayout"),
   presetKind: $("#presetKind"),
@@ -146,6 +150,7 @@ const state = {
   history: [],
   preset: { ...DEFAULT_PRESET },
   baseDirHandle: null,
+  nativeBaseDirLabel: "",
   youtubeConfigured: false,
   youtubeConnected: false,
   selectedMicId: "",
@@ -1181,22 +1186,77 @@ function syncManualFormFromPreset() {
   }
 }
 
+function getLocalDownloaderPlugin() {
+  return window.Capacitor?.Plugins?.LocalMediaDownloader || null;
+}
+
+async function loadNativeBaseDir() {
+  const localPlugin = getLocalDownloaderPlugin();
+  if (!localPlugin || typeof localPlugin.getBaseDirectory !== "function") return;
+  try {
+    const info = await localPlugin.getBaseDirectory();
+    state.nativeBaseDirLabel = info?.configured && info?.label ? info.label : "";
+  } catch {
+    state.nativeBaseDirLabel = "";
+  }
+  updateBaseDirStatus();
+}
+
+async function openDownloadedFolder() {
+  const localPlugin = getLocalDownloaderPlugin();
+  if (localPlugin && typeof localPlugin.openFolder === "function") {
+    try {
+      const result = await localPlugin.openFolder();
+      toast(`Abrindo pasta: ${result?.label || "Downloads/Listen"}`);
+    } catch (error) {
+      toast(error?.message || "Não foi possível abrir a pasta de downloads.");
+    }
+    return;
+  }
+  if (state.baseDirHandle) {
+    toast(`Os arquivos estão sendo salvos na pasta selecionada: “${state.baseDirHandle.name}”.`);
+  } else {
+    toast("No navegador, os arquivos ficam na sua pasta padrão de Downloads.");
+  }
+}
+
 function updateBaseDirStatus() {
+  const localPlugin = getLocalDownloaderPlugin();
+  if (localPlugin && typeof localPlugin.pickBaseDirectory === "function") {
+    elements.pickBaseDir.classList.remove("hidden");
+    if (state.nativeBaseDirLabel) {
+      elements.baseDirStatus.textContent = `Pasta base ativa: ${state.nativeBaseDirLabel}`;
+      elements.baseDirStatus.classList.add("ready");
+      elements.pickBaseDir.textContent = "Trocar pasta base…";
+      elements.clearBaseDir.classList.remove("hidden");
+    } else {
+      elements.baseDirStatus.textContent = "Pasta padrão ativa: Downloads/Listen (opcional escolher outra)";
+      elements.baseDirStatus.classList.remove("ready");
+      elements.pickBaseDir.textContent = "Escolher pasta base…";
+      elements.clearBaseDir.classList.add("hidden");
+    }
+    return;
+  }
+
   if (typeof window.showDirectoryPicker !== "function") {
     elements.baseDirStatus.textContent = "Navegador sem acesso direto a pastas (usará download .txt)";
     elements.baseDirStatus.classList.remove("ready");
     elements.pickBaseDir.classList.add("hidden");
+    elements.clearBaseDir.classList.add("hidden");
     return;
   }
 
+  elements.pickBaseDir.classList.remove("hidden");
   if (state.baseDirHandle) {
     elements.baseDirStatus.textContent = `Pasta base ativa: ${state.baseDirHandle.name}`;
     elements.baseDirStatus.classList.add("ready");
     elements.pickBaseDir.textContent = "Trocar pasta base…";
+    elements.clearBaseDir.classList.remove("hidden");
   } else {
-    elements.baseDirStatus.textContent = "Escolha uma pasta base para criação automática";
+    elements.baseDirStatus.textContent = "Escolha uma pasta base para criação automática (opcional)";
     elements.baseDirStatus.classList.remove("ready");
     elements.pickBaseDir.textContent = "Escolher pasta base…";
+    elements.clearBaseDir.classList.add("hidden");
   }
 }
 
@@ -1234,6 +1294,24 @@ async function organizeSongWithPreset(song, { promptDir = false } = {}) {
     layout: preset.layout,
     youtubeUrl: ytUrl,
   });
+
+  const localPlugin = getLocalDownloaderPlugin();
+  if (localPlugin && typeof localPlugin.saveTextFile === "function") {
+    try {
+      const subfolder = preset.layout === "list" ? "" : trackFolderName;
+      const fileName = preset.layout === "list" ? "lista.txt" : "detalhes.txt";
+      const saved = await localPlugin.saveTextFile({
+        fileName,
+        content: summaryText,
+        folder: subfolder,
+      });
+      toast(`Salvo em: ${saved?.path || fileName}`);
+      return true;
+    } catch (error) {
+      toast(error?.message || "Não foi possível salvar detalhes no aparelho.");
+      return false;
+    }
+  }
 
   if (typeof window.showDirectoryPicker !== "function") {
     downloadTextFallback(`${trackFolderName}.txt`, summaryText);
@@ -1473,7 +1551,7 @@ async function downloadHistoryItem(item, triggerButton = null) {
       const kindLabel = kind === "audio" ? "áudio" : "vídeo";
       if (isNativeApp) {
         const savedPath = await downloadMediaToAndroid(source, "Downloads", kind, quality, item);
-        toast(`Download de ${kindLabel} concluído: Documentos/${savedPath}`);
+        toast(`Download de ${kindLabel} salvo em: ${savedPath}`);
       } else {
         toast(`Preparando ${kindLabel} de “${trackName}”…`);
         await startBrowserMediaDownload(source, trackName, kind, quality);
@@ -1491,7 +1569,7 @@ async function downloadHistoryItem(item, triggerButton = null) {
   }
 }
 
-function downloadAllHistory() {
+async function downloadAllHistory() {
   if (!state.history.length) return;
   const blocks = state.history.map((item) => {
     const title = item.title || "Faixa sem título";
@@ -1499,8 +1577,25 @@ function downloadAllHistory() {
     const time = formatTime(item.detectedAt);
     return time ? `${title}\n${artist} — ${time}` : `${title}\n${artist}`;
   });
-  downloadTextFallback("lista_identificacoes.txt", blocks.join("\n\n") + "\n");
-  toast(`Lista baixada com ${state.history.length} faixa(s).`);
+  const content = blocks.join("\n\n") + "\n";
+
+  const localPlugin = getLocalDownloaderPlugin();
+  if (localPlugin && typeof localPlugin.saveTextFile === "function") {
+    try {
+      const saved = await localPlugin.saveTextFile({
+        fileName: "lista_identificacoes.txt",
+        content,
+        folder: "",
+      });
+      toast(`Lista salva (${state.history.length} faixa(s)): ${saved?.path || "Downloads/Listen/lista_identificacoes.txt"}`);
+    } catch (error) {
+      toast(error?.message || "Não foi possível salvar a lista no aparelho.");
+    }
+    return;
+  }
+
+  downloadTextFallback("lista_identificacoes.txt", content);
+  toast(`Lista baixada com ${state.history.length} faixa(s) em Downloads.`);
 }
 
 function renderHistory() {
@@ -1750,6 +1845,27 @@ function bindEvents() {
   });
 
   elements.pickBaseDir.addEventListener("click", async () => {
+    const localPlugin = getLocalDownloaderPlugin();
+    if (localPlugin && typeof localPlugin.pickBaseDirectory === "function") {
+      try {
+        const picked = await localPlugin.pickBaseDirectory();
+        if (!picked || picked.canceled) {
+          toast("Seleção de pasta base cancelada.");
+          return;
+        }
+        state.nativeBaseDirLabel = picked.label || "Pasta selecionada";
+        updateBaseDirStatus();
+        toast(`Pasta base “${state.nativeBaseDirLabel}” configurada para salvar downloads e listas.`);
+      } catch (error) {
+        toast(error?.message || "Não foi possível selecionar a pasta base.");
+      }
+      return;
+    }
+
+    if (typeof window.showDirectoryPicker !== "function") {
+      toast("Este navegador não suporta seleção direta de pastas.");
+      return;
+    }
     const dir = await window.showDirectoryPicker({ mode: "readwrite" }).catch(() => null);
     if (!dir) {
       toast("Seleção de pasta base cancelada.");
@@ -1759,6 +1875,28 @@ function bindEvents() {
     updateBaseDirStatus();
     toast(`Pasta base “${dir.name}” configurada para criação automática.`);
   });
+
+  elements.clearBaseDir.addEventListener("click", async () => {
+    const localPlugin = getLocalDownloaderPlugin();
+    if (localPlugin && typeof localPlugin.clearBaseDirectory === "function") {
+      await localPlugin.clearBaseDirectory().catch(() => {});
+      state.nativeBaseDirLabel = "";
+      updateBaseDirStatus();
+      toast("Voltou para a pasta padrão: Downloads/Listen.");
+      return;
+    }
+    state.baseDirHandle = null;
+    updateBaseDirStatus();
+    toast("Voltou para o modo padrão do navegador.");
+  });
+
+  for (const btn of [
+    elements.openFolderSettings,
+    elements.openFolderDownloads,
+    elements.openFolderHistory,
+  ]) {
+    if (btn) btn.addEventListener("click", openDownloadedFolder);
+  }
 
   elements.presetFolder.addEventListener("input", savePresetFromUi);
   elements.presetLayout.addEventListener("change", savePresetFromUi);
@@ -1951,6 +2089,7 @@ async function init() {
   buildMeterBars();
   elements.saveSubmit.textContent = isNativeApp ? "Baixar no Android" : "Baixar audio/video";
   loadPreset();
+  await loadNativeBaseDir();
   bindEvents();
   await loadHistory();
   updateControls();
