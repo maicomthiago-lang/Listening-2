@@ -54,9 +54,10 @@ def _download_options(kind: str, quality: int, directory: Path) -> dict[str, Any
         options = {
             "format": (
                 f"bv*[height<={height}][ext=mp4]+ba[ext=m4a]/"
-                f"b[height<={height}][ext=mp4]/b[ext=mp4]"
+                f"b[height<={height}][ext=mp4]/bv*[height<={height}]+ba/b[height<={height}]/b[ext=mp4]"
             ),
             "format_sort": ["res", "vcodec:avc", "acodec:m4a"],
+            "merge_output_format": "mp4",
         }
 
     try:
@@ -248,7 +249,41 @@ def _add_video_to_playlist(token: str, playlist_id: str, video_id: str) -> None:
     resp.raise_for_status()
 
 
-def _extract_song_payload(song: dict[str, Any] | None) -> dict[str, Any]:
+def _resolve_youtube_video_url(title: str | None, artist: str | None) -> str | None:
+    """Resolve the top YouTube watch URL for an identified track using yt-dlp metadata search."""
+    query = " ".join(part.strip() for part in (artist or "", title or "") if part and part.strip()).strip()
+    if not query:
+        return None
+    try:
+        import yt_dlp
+
+        options: dict[str, Any] = {
+            "quiet": True,
+            "no_warnings": True,
+            "skip_download": True,
+            "noplaylist": True,
+            "extract_flat": "in_playlist",
+            "retries": 0,
+            "socket_timeout": 6,
+        }
+        with yt_dlp.YoutubeDL(options) as downloader:
+            info = downloader.extract_info(f"ytsearch1:{query}", download=False)
+        entries = (info or {}).get("entries") or []
+        first = entries[0] if entries else None
+        if not isinstance(first, dict):
+            return None
+        candidate = (first.get("webpage_url") or first.get("url") or "").strip()
+        if candidate and _youtube_url_is_valid(candidate):
+            return candidate
+        video_id = (first.get("id") or "").strip()
+        if video_id:
+            return f"https://www.youtube.com/watch?v={video_id}"
+    except Exception:
+        return None
+    return None
+
+
+def _extract_song_payload(song: dict[str, Any] | None, youtube_url: str | None = None) -> dict[str, Any]:
     """Normalize AudD recognition response into a consistent JSON payload."""
     if not song:
         return {
@@ -260,6 +295,7 @@ def _extract_song_payload(song: dict[str, Any] | None) -> dict[str, Any]:
             "label": None,
             "timecode": None,
             "links": None,
+            "youtube_url": None,
             "spotify_url": None,
             "apple_music_url": None,
             "cover_url": None,
@@ -290,6 +326,7 @@ def _extract_song_payload(song: dict[str, Any] | None) -> dict[str, Any]:
         "label": song.get("label"),
         "timecode": song.get("timecode"),
         "links": song.get("song_link"),
+        "youtube_url": youtube_url,
         "spotify_url": spotify_url,
         "apple_music_url": apple_music_url,
         "cover_url": spotify_cover or apple_artwork,
@@ -392,8 +429,9 @@ def download_media():
         options = _download_options(kind, quality, output_dir)
         with yt_dlp.YoutubeDL(options) as downloader:
             info = downloader.extract_info(source_url, download=True)
-        if info and info.get("entries"):
-            info = info["entries"][0]
+        if info and "entries" in info:
+            entries = info.get("entries") or []
+            info = entries[0] if entries else None
 
         extensions = {".mp3"} if kind == "audio" else {".mp4"}
         files = [path for path in output_dir.iterdir()
@@ -584,9 +622,12 @@ def youtube_add():
 
 @app.post("/api/recognize")
 def recognize():
-    token = (os.environ.get("AUDD_API_TOKEN") or "").strip()
-    if not token:
-        token = (request.headers.get("X-AudD-Token") or "").strip()
+    env_token = (os.environ.get("AUDD_API_TOKEN") or "").strip()
+    header_token = (request.headers.get("X-AudD-Token") or "").strip()
+    if header_token and (not env_token or env_token == "test"):
+        token = header_token
+    else:
+        token = env_token or header_token
     if not token:
         return jsonify(
             error="Reconhecimento não configurado. Defina AUDD_API_TOKEN no servidor/Vercel ou informe um token na interface.",
@@ -627,7 +668,11 @@ def recognize():
         )
         return jsonify(error=message, code="provider_error"), 502
 
-    return jsonify(_extract_song_payload(payload.get("result")))
+    result = payload.get("result")
+    youtube_url = None
+    if isinstance(result, dict) and result.get("title"):
+        youtube_url = _resolve_youtube_video_url(result.get("title"), result.get("artist"))
+    return jsonify(_extract_song_payload(result, youtube_url=youtube_url))
 
 
 @app.errorhandler(413)

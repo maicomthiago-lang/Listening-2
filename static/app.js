@@ -354,15 +354,35 @@ async function startCapture(sourceType = "microphone") {
     context = new AudioCtx();
     await context.resume();
 
-    const stream = captureYoutubeTab
-      ? await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true })
-      : await navigator.mediaDevices.getUserMedia({
+    let stream;
+    if (captureYoutubeTab) {
+      stream = await navigator.mediaDevices.getDisplayMedia({
+        video: true,
+        audio: true,
+        preferCurrentTab: false,
+        systemAudio: "include",
+      });
+    } else {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
           audio: {
             echoCancellation: false,
             noiseSuppression: false,
             autoGainControl: false,
           },
         });
+      } catch (constraintErr) {
+        if (
+          constraintErr?.name === "OverconstrainedError" ||
+          constraintErr?.name === "NotSupportedError" ||
+          constraintErr?.name === "TypeError"
+        ) {
+          stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        } else {
+          throw constraintErr;
+        }
+      }
+    }
 
     if (captureYoutubeTab && stream.getAudioTracks().length === 0) {
       stream.getTracks().forEach((track) => track.stop());
@@ -384,7 +404,8 @@ async function startCapture(sourceType = "microphone") {
     const source = context.createMediaStreamSource(stream);
     const analyser = context.createAnalyser();
     analyser.fftSize = 64;
-    const processor = context.createScriptProcessor(4096, 1, 1);
+    const inputChannels = Math.max(1, Math.min(2, source.channelCount || 1));
+    const processor = context.createScriptProcessor(4096, inputChannels, 1);
 
     state.chunks = [];
     state.captureStartedAt = Date.now();
@@ -401,7 +422,20 @@ async function startCapture(sourceType = "microphone") {
 
     processor.onaudioprocess = (event) => {
       if (state.recorder?.state === "recording") {
-        state.chunks.push(new Float32Array(event.inputBuffer.getChannelData(0)));
+        const channels = event.inputBuffer.numberOfChannels;
+        const length = event.inputBuffer.length;
+        if (channels <= 1) {
+          state.chunks.push(new Float32Array(event.inputBuffer.getChannelData(0)));
+        } else {
+          const mixed = new Float32Array(length);
+          for (let c = 0; c < channels; c += 1) {
+            const channelData = event.inputBuffer.getChannelData(c);
+            for (let i = 0; i < length; i += 1) {
+              mixed[i] += channelData[i] / channels;
+            }
+          }
+          state.chunks.push(mixed);
+        }
       }
       event.outputBuffer.getChannelData(0).fill(0);
     };
@@ -508,6 +542,21 @@ function computeRms(samples) {
   return Math.sqrt(sumSq / samples.length);
 }
 
+function normalizeSamples(samples, targetPeak = 0.85, maxGain = 15) {
+  let peak = 0;
+  for (let i = 0; i < samples.length; i += 1) {
+    const abs = Math.abs(samples[i]);
+    if (abs > peak) peak = abs;
+  }
+  if (peak <= 0 || peak >= targetPeak) return samples;
+  const gain = Math.min(maxGain, targetPeak / peak);
+  const normalized = new Float32Array(samples.length);
+  for (let i = 0; i < samples.length; i += 1) {
+    normalized[i] = Math.max(-1, Math.min(1, samples[i] * gain));
+  }
+  return normalized;
+}
+
 function encodeWav(samples, sampleRate) {
   const buffer = new ArrayBuffer(44 + samples.length * 2);
   const view = new DataView(buffer);
@@ -553,6 +602,15 @@ async function finishCapture(expectedSession) {
   const { samples, sampleRate } = mergeAndDownsample(recordedChunks, sourceRate, TARGET_SAMPLE_RATE);
   const rms = computeRms(samples);
 
+  if (!samples.length) {
+    state.phase = "idle";
+    updateControls();
+    setStatus("Nenhum áudio captado", "error");
+    toast("O dispositivo não enviou amostras de áudio. Verifique o microfone selecionado no sistema.");
+    scheduleContinuousIfNeeded(expectedSession);
+    return;
+  }
+
   if (rms < SILENCE_RMS_THRESHOLD) {
     state.phase = "idle";
     updateControls();
@@ -566,7 +624,8 @@ async function finishCapture(expectedSession) {
     return;
   }
 
-  const wavBlob = encodeWav(samples, sampleRate);
+  const normalized = normalizeSamples(samples);
+  const wavBlob = encodeWav(normalized, sampleRate);
   await recognizeAudio(wavBlob, "sample.wav", expectedSession);
 }
 
@@ -610,12 +669,19 @@ async function recognizeAudio(blob, filename, expectedSession) {
     if (expectedSession !== state.sessionId) return;
 
     if (!response.ok) {
-      throw new Error(
+      const errorMsg =
         payload.error ||
-          (response.status === 503
-            ? "Configure AUDD_API_TOKEN no servidor."
-            : "Não foi possível reconhecer o áudio.")
-      );
+        (response.status === 503
+          ? "Configure AUDD_API_TOKEN no servidor."
+          : "Não foi possível reconhecer o áudio.");
+      if (payload.code === "provider_error" || response.status === 503) {
+        showBanner(
+          `AudD retornou erro (${errorMsg}). Cole seu token AudD abaixo para usar nesta sessão:`,
+          "error",
+          true
+        );
+      }
+      throw new Error(errorMsg);
     }
 
     if (!payload.title) {
@@ -710,19 +776,45 @@ function youtubeDownloadQuality() {
   return Number(match?.[0] || 1080);
 }
 
-function startBrowserMediaDownload(
+function extractDownloadFilename(response, fallbackName) {
+  const header = response.headers.get("Content-Disposition") || "";
+  const utf8Match = header.match(/filename\*=UTF-8''([^;]+)/i);
+  if (utf8Match?.[1]) {
+    try {
+      return decodeURIComponent(utf8Match[1]);
+    } catch {
+      // Fallback below.
+    }
+  }
+  const plainMatch = header.match(/filename="?([^";]+)"?/i);
+  return plainMatch?.[1] || fallbackName;
+}
+
+async function startBrowserMediaDownload(
   sourceUrl,
   folderName,
   kind = elements.kind.value,
   quality = youtubeDownloadQuality()
 ) {
   const url = downloadApiUrl(sourceUrl, kind, quality);
+  const response = await fetch(url);
+  const contentType = (response.headers.get("Content-Type") || "").toLowerCase();
+  if (!response.ok || contentType.includes("application/json")) {
+    const payload = await response.json().catch(() => ({}));
+    throw new Error(payload.error || "Não foi possível baixar o arquivo do servidor.");
+  }
+
+  const blob = await response.blob();
+  const fallbackName = `${folderName}.${kind === "audio" ? "mp3" : "mp4"}`;
+  const filename = extractDownloadFilename(response, fallbackName);
+  const blobUrl = URL.createObjectURL(blob);
   const link = document.createElement("a");
-  link.href = url;
-  link.download = `${folderName}.${kind === "audio" ? "mp3" : "mp4"}`;
+  link.href = blobUrl;
+  link.download = filename;
   document.body.appendChild(link);
   link.click();
   link.remove();
+  setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
 }
 
 async function downloadMediaToAndroid(
@@ -857,8 +949,11 @@ function savePresetFromUi() {
   }
   syncManualFormFromPreset();
   if (state.currentSong) {
-    elements.youtubeLink.href = buildYoutubeSearchUrl(state.currentSong, state.preset);
+    elements.youtubeLink.href = isYoutubeVideoUrl(state.currentSong.youtube_url)
+      ? state.currentSong.youtube_url
+      : buildYoutubeSearchUrl(state.currentSong, state.preset);
   }
+  renderHistory();
 }
 
 function syncManualFormFromPreset() {
@@ -1072,12 +1167,17 @@ function renderSong(song) {
 
   const query = encodeURIComponent(`${song.title || ""} ${song.artist || ""} official`.trim());
   elements.official.href = `https://www.google.com/search?q=${query}`;
-  elements.youtubeLink.href = buildYoutubeSearchUrl(song, state.preset);
+  const directYoutubeUrl = isYoutubeVideoUrl(song.youtube_url) ? song.youtube_url : "";
+  elements.youtubeLink.href = directYoutubeUrl || buildYoutubeSearchUrl(song, state.preset);
   configureExternalLink(elements.spotifyLink, song.spotify_url);
   configureExternalLink(elements.appleLink, song.apple_music_url);
   configureExternalLink(elements.auddLink, song.links);
 
   elements.folder.value = `${song.artist || "Artista"} - ${song.title || "Faixa"}`;
+  elements.source.value = directYoutubeUrl;
+  if (directYoutubeUrl && !elements.downloadUrl.value.trim()) {
+    elements.downloadUrl.value = directYoutubeUrl;
+  }
   renderHistory();
 }
 
@@ -1125,23 +1225,53 @@ async function addToHistory(song) {
   renderHistory();
 }
 
-async function downloadHistoryItem(item) {
+function presetDownloadKinds() {
+  if (state.preset.kind === "audio") return ["audio"];
+  if (state.preset.kind === "both") return ["video", "audio"];
+  return ["video"];
+}
+
+function historyDownloadButtonLabel() {
+  if (state.preset.kind === "audio") return "⬇ Baixar áudio";
+  if (state.preset.kind === "both") return "⬇ Baixar ambos";
+  return "⬇ Baixar vídeo";
+}
+
+async function downloadHistoryItem(item, triggerButton = null) {
   const trackName = sanitizeFolderName(`${item.artist || "Artista"} - ${item.title || "Faixa"}`);
   const savedQuality = Number((state.preset.quality || "").match(/\d+/)?.[0]);
   const quality = [720, 1080, 1440, 2160].includes(savedQuality) ? savedQuality : 2160;
-  const source = { title: item.title || "", artist: item.artist || "" };
+  const source = isYoutubeVideoUrl(item.youtube_url)
+    ? item.youtube_url
+    : { title: item.title || "", artist: item.artist || "" };
+  const kinds = presetDownloadKinds();
+
+  const originalLabel = triggerButton?.textContent;
+  if (triggerButton) {
+    triggerButton.disabled = true;
+    triggerButton.textContent = "⏳ Baixando…";
+  }
 
   try {
-    if (isNativeApp) {
-      const savedPath = await downloadMediaToAndroid(source, "Downloads", "video", quality, item);
-      toast(`Vídeo baixado: Documentos/${savedPath}`);
-    } else {
-      startBrowserMediaDownload(source, trackName, "video", quality);
-      toast(`Buscando e baixando o vídeo de “${trackName}”.`);
+    for (const kind of kinds) {
+      const kindLabel = kind === "audio" ? "áudio" : "vídeo";
+      if (isNativeApp) {
+        const savedPath = await downloadMediaToAndroid(source, "Downloads", kind, quality, item);
+        toast(`Download de ${kindLabel} concluído: Documentos/${savedPath}`);
+      } else {
+        toast(`Preparando ${kindLabel} de “${trackName}”…`);
+        await startBrowserMediaDownload(source, trackName, kind, quality);
+        toast(`Download do ${kindLabel} de “${trackName}” concluído.`);
+      }
     }
   } catch (error) {
-    console.error("Falha ao baixar vídeo da identificação", error);
-    toast("Não foi possível baixar o vídeo. Verifique a conexão e tente novamente.");
+    console.error("Falha ao baixar mídia da identificação", error);
+    toast(error?.message || "Não foi possível baixar. Verifique a conexão e tente novamente.");
+  } finally {
+    if (triggerButton) {
+      triggerButton.disabled = false;
+      triggerButton.textContent = originalLabel || historyDownloadButtonLabel();
+    }
   }
 }
 
@@ -1210,9 +1340,9 @@ function renderHistory() {
     const downloadBtn = document.createElement("button");
     downloadBtn.type = "button";
     downloadBtn.className = "track-download";
-    downloadBtn.textContent = "⬇ Baixar vídeo";
-    downloadBtn.title = "Buscar e baixar o vídeo desta faixa no YouTube";
-    downloadBtn.addEventListener("click", () => downloadHistoryItem(item));
+    downloadBtn.textContent = historyDownloadButtonLabel();
+    downloadBtn.title = `Baixar (${formatKindLabel(state.preset.kind, state.preset.quality)})`;
+    downloadBtn.addEventListener("click", () => downloadHistoryItem(item, downloadBtn));
 
     side.append(time, ytBtn, downloadBtn);
     row.append(selectBtn, side);
@@ -1295,11 +1425,15 @@ async function checkServerStatus() {
         );
       }
     } else if (info.demo_mode) {
-      showBanner(
-        "Modo de demonstração ativo (AUDD_API_TOKEN=test). Esse token público é limitado a 10 chamadas por dia.",
-        "warn",
-        false
-      );
+      if (sessionToken && sessionToken !== "test") {
+        showBanner("Token AudD personalizado ativo para esta sessão.", "", false);
+      } else {
+        showBanner(
+          "Modo de demonstração ativo (AUDD_API_TOKEN=test, limite compartilhado de 10 chamadas/dia). Cole seu token AudD abaixo se atingir o limite:",
+          "warn",
+          true
+        );
+      }
     } else {
       showBanner("");
     }
@@ -1331,19 +1465,23 @@ function bindEvents() {
     const kind = elements.downloadKind.value;
     const quality = Number(elements.downloadQuality.value) || 2160;
     elements.downloadSubmit.disabled = true;
+    const originalText = elements.downloadSubmit.textContent;
+    elements.downloadSubmit.textContent = "⏳ Baixando…";
     try {
       if (isNativeApp) {
         const savedPath = await downloadMediaToAndroid(sourceUrl, "Downloads", kind, quality, null);
         toast(`Download concluído: Documentos/${savedPath}`);
       } else {
-        startBrowserMediaDownload(sourceUrl, "YouTube", kind, quality);
-        toast("Download iniciado pelo navegador.");
+        toast("Preparando download no servidor…");
+        await startBrowserMediaDownload(sourceUrl, "YouTube", kind, quality);
+        toast("Download concluído pelo navegador.");
       }
     } catch (error) {
       console.error("Falha ao baixar mídia do YouTube", error);
-      toast("Não foi possível baixar. Verifique a conexão e tente novamente.");
+      toast(error?.message || "Não foi possível baixar. Verifique a conexão e tente novamente.");
     } finally {
       elements.downloadSubmit.disabled = false;
+      elements.downloadSubmit.textContent = originalText;
     }
   });
 
@@ -1473,22 +1611,25 @@ function bindEvents() {
     const safeName = sanitizeFolderName(elements.folder.value);
     const sourceUrl = elements.source.value.trim();
 
-    if (sourceUrl && !isSafeHttpUrl(sourceUrl)) {
-      toast("Informe um link oficial válido começando com http:// ou https://.");
-      return;
-    }
-
-    if (!sourceUrl || !isYoutubeVideoUrl(sourceUrl)) {
-      toast("Cole uma URL https do YouTube para iniciar o download.");
+    if (sourceUrl && !isYoutubeVideoUrl(sourceUrl)) {
+      toast("Cole uma URL https válida do YouTube ou deixe em branco para buscar automaticamente.");
       elements.source.focus();
       return;
     }
 
+    const downloadSource = sourceUrl || {
+      title: state.currentSong.title || "",
+      artist: state.currentSong.artist || "",
+    };
     const summaryText = buildMetadataText(state.currentSong, safeName);
 
-    if (isNativeApp) {
-      try {
-        const savedPath = await downloadMediaToAndroid(sourceUrl, safeName);
+    elements.saveSubmit.disabled = true;
+    const originalSaveText = elements.saveSubmit.textContent;
+    elements.saveSubmit.textContent = "⏳ Baixando…";
+
+    try {
+      if (isNativeApp) {
+        const savedPath = await downloadMediaToAndroid(downloadSource, safeName);
         if (elements.saveNotes.checked) {
           const { Filesystem, Directory, Encoding } = await import("@capacitor/filesystem");
           await Filesystem.writeFile({
@@ -1501,17 +1642,12 @@ function bindEvents() {
         }
         toast(`Download concluido: Documentos/${savedPath}`);
         elements.saveForm.classList.add("hidden");
-      } catch (error) {
-        console.error("Falha ao salvar midia no Android", error);
-        toast("Nao foi possivel baixar. Verifique conexao, permissao e servidor.");
-      }
-    } else if (typeof window.showDirectoryPicker === "function") {
-      const dir = await window.showDirectoryPicker({ mode: "readwrite" }).catch(() => null);
-      if (!dir) {
-        toast("Seleção de pasta cancelada.");
-        return;
-      }
-      try {
+      } else if (typeof window.showDirectoryPicker === "function") {
+        const dir = await window.showDirectoryPicker({ mode: "readwrite" }).catch(() => null);
+        if (!dir) {
+          toast("Seleção de pasta cancelada.");
+          return;
+        }
         const subDir = await dir.getDirectoryHandle(safeName, { create: true });
         if (elements.saveNotes.checked) {
           const fileHandle = await subDir.getFileHandle("detalhes.txt", { create: true });
@@ -1519,17 +1655,23 @@ function bindEvents() {
           await writable.write(summaryText);
           await writable.close();
         }
-        startBrowserMediaDownload(sourceUrl, safeName);
-        toast(`Pasta ${safeName} criada; download iniciado.`);
+        toast(`Pasta ${safeName} criada; preparando download…`);
+        await startBrowserMediaDownload(downloadSource, safeName);
+        toast(`Download concluído para ${safeName}.`);
         elements.saveForm.classList.add("hidden");
-      } catch {
-        toast("Não foi possível criar a pasta selecionada.");
+      } else {
+        if (elements.saveNotes.checked) downloadTextFallback(`${safeName}.txt`, summaryText);
+        toast(`Preparando download de “${safeName}”…`);
+        await startBrowserMediaDownload(downloadSource, safeName);
+        toast(`Download de “${safeName}” concluído.`);
+        elements.saveForm.classList.add("hidden");
       }
-    } else {
-      if (elements.saveNotes.checked) downloadTextFallback(`${safeName}.txt`, summaryText);
-      toast(`Seu navegador não cria pastas diretamente. Baixamos “${safeName}.txt” com os detalhes.`);
-      startBrowserMediaDownload(sourceUrl, safeName);
-      elements.saveForm.classList.add("hidden");
+    } catch (error) {
+      console.error("Falha ao baixar mídia", error);
+      toast(error?.message || "Não foi possível baixar. Verifique a conexão e o servidor.");
+    } finally {
+      elements.saveSubmit.disabled = false;
+      elements.saveSubmit.textContent = originalSaveText;
     }
   });
 

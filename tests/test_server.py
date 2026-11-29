@@ -207,8 +207,9 @@ class ServerTestCase(unittest.TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.get_json()["code"], "empty_audio")
 
+    @patch("server._resolve_youtube_video_url", return_value="https://www.youtube.com/watch?v=fJ9rUzIMcZQ")
     @patch("server.requests.post")
-    def test_recognize_success_extracts_full_metadata(self, mock_post):
+    def test_recognize_success_extracts_full_metadata(self, mock_post, mock_resolve_yt):
         os.environ["AUDD_API_TOKEN"] = "secret-token"
         fake_response = MagicMock()
         fake_response.raise_for_status.return_value = None
@@ -254,6 +255,8 @@ class ServerTestCase(unittest.TestCase):
         self.assertEqual(data["apple_music_url"], "https://music.apple.com/track/123")
         self.assertEqual(data["preview_url"], "https://p.scdn.co/mp3-preview/example")
         self.assertEqual(data["links"], "https://lis.tn/example")
+        self.assertEqual(data["youtube_url"], "https://www.youtube.com/watch?v=fJ9rUzIMcZQ")
+        mock_resolve_yt.assert_called_once_with("Bohemian Rhapsody", "Queen")
 
     @patch("server.requests.post")
     def test_recognize_no_match(self, mock_post):
@@ -424,6 +427,86 @@ class ServerTestCase(unittest.TestCase):
         data = response.get_json()
         self.assertEqual(len(data["added"]), 1)
         self.assertEqual(mock_add.call_count, 1)
+
+    @patch("server.requests.post")
+    def test_recognize_session_header_overrides_demo_token(self, mock_post):
+        os.environ["AUDD_API_TOKEN"] = "test"
+        fake_response = MagicMock()
+        fake_response.raise_for_status.return_value = None
+        fake_response.json.return_value = {"status": "success", "result": None}
+        mock_post.return_value = fake_response
+
+        response = self.client.post(
+            "/api/recognize",
+            headers={"X-AudD-Token": "custom-real-token"},
+            data={"audio": (io.BytesIO(b"RIFF....WAVE"), "sample.wav")},
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(response.status_code, 200)
+        sent_data = mock_post.call_args.kwargs["data"]
+        self.assertEqual(sent_data["api_token"], "custom-real-token")
+
+    def test_download_by_title_and_artist_uses_ytsearch(self):
+        captured_urls = []
+
+        class SearchFakeYoutubeDL:
+            def __init__(self, options):
+                self.options = options
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def extract_info(self, url, download=False):
+                captured_urls.append(url)
+                target = Path(self.options["outtmpl"]).parent / "found_video.mp4"
+                target.write_bytes(b"video" + b"x" * 64)
+                return {"entries": [{"id": "abc123", "title": "Found Video"}]}
+
+        fake_module = types.SimpleNamespace(YoutubeDL=SearchFakeYoutubeDL)
+        with patch.dict(sys.modules, {"yt_dlp": fake_module}), patch(
+            "server._download_options",
+            side_effect=lambda _kind, _quality, directory: {"outtmpl": str(directory / "%(title)s.%(ext)s")},
+        ):
+            response = self.client.get(
+                "/api/download",
+                query_string={"title": "Bohemian Rhapsody", "artist": "Queen", "kind": "video", "quality": "2160"},
+                buffered=True,
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.mimetype, "video/mp4")
+        self.assertEqual(captured_urls, ["ytsearch1:Queen Bohemian Rhapsody"])
+        response.close()
+
+    def test_download_requires_url_or_search_query(self):
+        response = self.client.get("/api/download", query_string={"kind": "video"})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.get_json()["code"], "missing_source")
+        response.close()
+
+    def test_resolve_youtube_video_url_builds_watch_url(self):
+        class FlatSearchFakeYoutubeDL:
+            def __init__(self, options):
+                self.options = options
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def extract_info(self, url, download=False):
+                assert url == "ytsearch1:Queen Bohemian Rhapsody"
+                assert download is False
+                return {"entries": [{"id": "fJ9rUzIMcZQ", "title": "Queen - Bohemian Rhapsody"}]}
+
+        fake_module = types.SimpleNamespace(YoutubeDL=FlatSearchFakeYoutubeDL)
+        with patch.dict(sys.modules, {"yt_dlp": fake_module}):
+            url = server._resolve_youtube_video_url("Bohemian Rhapsody", "Queen")
+        self.assertEqual(url, "https://www.youtube.com/watch?v=fJ9rUzIMcZQ")
 
 
 if __name__ == "__main__":

@@ -51,7 +51,7 @@
       <div id="meterWrap" class="meter-wrap hidden" aria-live="off">
         <div class="meter-head">
           <span id="meterLabel">Captando áudio ambiente</span>
-          <span id="meterCountdown">8.0s</span>
+          <span id="meterCountdown">10.0s</span>
         </div>
         <div id="meterBars" class="bars" aria-hidden="true"></div>
         <div class="progress-track">
@@ -250,8 +250,8 @@
             </div>
 
             <div class="field">
-              <label for="source">URL do video do YouTube</label>
-              <input id="source" type="url" placeholder="https://www.youtube.com/watch?v=..." required>
+              <label for="source">URL do vídeo do YouTube (opcional — busca automática se vazio)</label>
+              <input id="source" type="url" placeholder="https://www.youtube.com/watch?v=... (ou deixe vazio)">
             </div>
 
             <label class="checkbox-row">
@@ -274,7 +274,7 @@
             <p class="sub">Salvas localmente neste navegador</p>
           </div>
           <div class="history-head-actions">
-            <button id="downloadHistory" class="small ghost hidden" type="button">⬇ Baixar lista</button>
+            <button id="downloadHistory" class="small ghost hidden" type="button" title="Baixar apenas a lista de identificações em texto (.txt)">⬇ Baixar lista</button>
             <button id="clearHistory" class="small ghost hidden" type="button">Limpar</button>
           </div>
         </div>
