@@ -76,7 +76,11 @@
           <h2 id="presetHeading">Pré-configuração automática</h2>
           <p class="sub">Defina antes como organizar cada música identificada automaticamente.</p>
         </div>
-        <button id="pickBaseDir" class="small primary" type="button">Escolher pasta base…</button>
+        <div class="history-head-actions">
+          <button id="pickBaseDir" class="small primary" type="button">Escolher pasta base…</button>
+          <button id="clearBaseDir" class="small ghost hidden" type="button">Usar padrão</button>
+          <button id="openFolderSettings" class="small" type="button">📂 Abrir pasta</button>
+        </div>
       </div>
 
       <div class="preset-grid">
@@ -158,6 +162,7 @@
           <h2 id="downloadsHeading">Downloads</h2>
           <p class="sub">Baixe áudio ou vídeo do YouTube. Vídeos tentam 4K e usam a melhor qualidade disponível.</p>
         </div>
+        <button id="openFolderDownloads" class="small" type="button">📂 Abrir pasta</button>
       </div>
       <form id="downloadForm" class="form download-form">
         <div class="row">
@@ -279,6 +284,7 @@
             <p class="sub">Salvas localmente neste navegador</p>
           </div>
           <div class="history-head-actions">
+            <button id="openFolderHistory" class="small ghost" type="button" title="Abrir a pasta onde os arquivos e listas são salvos">📂 Abrir pasta</button>
             <button id="downloadHistory" class="small ghost hidden" type="button" title="Baixar apenas a lista de identificações em texto (.txt)">⬇ Baixar lista</button>
             <button id="clearHistory" class="small ghost hidden" type="button">Limpar</button>
           </div>

@@ -48,6 +48,7 @@ dependencies {
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
     implementation project(':capacitor-cordova-android-plugins')
+    implementation "androidx.documentfile:documentfile:1.0.1"
     def youtubedlVersion = "0.18.1"
     implementation "io.github.junkfood02.youtubedl-android:library:$youtubedlVersion"
     implementation "io.github.junkfood02.youtubedl-android:ffmpeg:$youtubedlVersion"

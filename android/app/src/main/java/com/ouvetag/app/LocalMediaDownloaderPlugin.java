@@ -1,28 +1,39 @@
 package com.ouvetag.app;
 
+import android.app.Activity;
+import android.app.DownloadManager;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
+import android.provider.DocumentsContract;
 import android.provider.MediaStore;
+
+import androidx.activity.result.ActivityResult;
+import androidx.documentfile.provider.DocumentFile;
 
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.yausername.ffmpeg.FFmpeg;
 import com.yausername.youtubedl_android.YoutubeDL;
 import com.yausername.youtubedl_android.YoutubeDLRequest;
 
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Locale;
@@ -35,6 +46,8 @@ import kotlin.Unit;
 
 @CapacitorPlugin(name = "LocalMediaDownloader")
 public class LocalMediaDownloaderPlugin extends Plugin {
+    private static final String PREFS_NAME = "listen_local_downloader";
+    private static final String KEY_BASE_TREE_URI = "base_tree_uri";
     private static final Object INIT_LOCK = new Object();
     private static volatile boolean initialized = false;
     private static volatile boolean updatedOnce = false;
@@ -57,6 +70,35 @@ public class LocalMediaDownloaderPlugin extends Plugin {
                 updatedOnce = true;
             }
         }
+    }
+
+    private SharedPreferences getPrefs() {
+        return getContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+    }
+
+    private Uri getSavedBaseTreeUri() {
+        String raw = getPrefs().getString(KEY_BASE_TREE_URI, null);
+        if (raw == null || raw.trim().isEmpty()) {
+            return null;
+        }
+        Uri uri = Uri.parse(raw);
+        DocumentFile doc = DocumentFile.fromTreeUri(getContext(), uri);
+        if (doc != null && doc.exists() && doc.canWrite()) {
+            return uri;
+        }
+        return null;
+    }
+
+    private String formatTreeLabel(Uri treeUri) {
+        if (treeUri == null) {
+            return "";
+        }
+        DocumentFile doc = DocumentFile.fromTreeUri(getContext(), treeUri);
+        if (doc != null && doc.getName() != null && !doc.getName().trim().isEmpty()) {
+            return doc.getName().trim();
+        }
+        String last = treeUri.getLastPathSegment();
+        return last != null ? last : treeUri.toString();
     }
 
     private static String sanitizeName(String value, String fallback) {
@@ -116,16 +158,81 @@ public class LocalMediaDownloaderPlugin extends Plugin {
         target.delete();
     }
 
-    private static String saveToDownloads(
-        Context context,
-        File sourceFile,
-        String folderName,
+    private static void copyStream(InputStream in, OutputStream out) throws IOException {
+        byte[] buffer = new byte[65536];
+        int read;
+        while ((read = in.read(buffer)) != -1) {
+            out.write(buffer, 0, read);
+        }
+        out.flush();
+    }
+
+    private DocumentFile ensureSubDirectory(DocumentFile parent, String childName) throws IOException {
+        if (childName == null || childName.trim().isEmpty()) {
+            return parent;
+        }
+        String safe = sanitizeName(childName, "Listen");
+        DocumentFile existing = parent.findFile(safe);
+        if (existing != null && existing.isDirectory()) {
+            return existing;
+        }
+        DocumentFile created = parent.createDirectory(safe);
+        if (created == null) {
+            throw new IOException("Não foi possível criar a pasta " + safe + ".");
+        }
+        return created;
+    }
+
+    private String saveStreamToTree(
+        Uri treeUri,
+        String subfolder,
         String fileName,
-        String mimeType
+        String mimeType,
+        InputStream source
     ) throws IOException {
-        String relativeSubdir = "Listen/" + folderName;
+        DocumentFile root = DocumentFile.fromTreeUri(getContext(), treeUri);
+        if (root == null || !root.canWrite()) {
+            throw new IOException("Sem permissão de escrita na pasta selecionada.");
+        }
+        DocumentFile targetDir = root;
+        if (subfolder != null && !subfolder.trim().isEmpty()) {
+            for (String segment : subfolder.split("/")) {
+                if (!segment.trim().isEmpty()) {
+                    targetDir = ensureSubDirectory(targetDir, segment);
+                }
+            }
+        }
+        DocumentFile existing = targetDir.findFile(fileName);
+        if (existing != null && existing.isFile()) {
+            existing.delete();
+        }
+        DocumentFile created = targetDir.createFile(mimeType, fileName);
+        if (created == null) {
+            throw new IOException("Não foi possível criar " + fileName + " na pasta selecionada.");
+        }
+        try (OutputStream out = getContext().getContentResolver().openOutputStream(created.getUri(), "w")) {
+            if (out == null) {
+                throw new IOException("Não foi possível gravar em " + fileName + ".");
+            }
+            copyStream(source, out);
+        }
+        String baseLabel = formatTreeLabel(treeUri);
+        String suffix = (subfolder != null && !subfolder.trim().isEmpty()) ? (subfolder + "/" + fileName) : fileName;
+        return baseLabel + "/" + suffix;
+    }
+
+    private String saveStreamToDownloads(
+        String subfolder,
+        String fileName,
+        String mimeType,
+        InputStream source
+    ) throws IOException {
+        String relativeSubdir = (subfolder != null && !subfolder.trim().isEmpty())
+            ? ("Listen/" + subfolder)
+            : "Listen";
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ContentResolver resolver = context.getContentResolver();
+            ContentResolver resolver = getContext().getContentResolver();
             ContentValues values = new ContentValues();
             values.put(MediaStore.Downloads.DISPLAY_NAME, fileName);
             values.put(MediaStore.Downloads.MIME_TYPE, mimeType);
@@ -139,16 +246,11 @@ public class LocalMediaDownloaderPlugin extends Plugin {
             if (uri == null) {
                 throw new IOException("Não foi possível criar arquivo em Downloads.");
             }
-            try (InputStream in = new FileInputStream(sourceFile);
-                 OutputStream out = resolver.openOutputStream(uri)) {
+            try (OutputStream out = resolver.openOutputStream(uri)) {
                 if (out == null) {
                     throw new IOException("Não foi possível gravar em Downloads.");
                 }
-                byte[] buffer = new byte[65536];
-                int read;
-                while ((read = in.read(buffer)) != -1) {
-                    out.write(buffer, 0, read);
-                }
+                copyStream(source, out);
             } catch (IOException ex) {
                 resolver.delete(uri, null, null);
                 throw ex;
@@ -162,21 +264,146 @@ public class LocalMediaDownloaderPlugin extends Plugin {
         File baseDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
         File targetDir = new File(baseDir, relativeSubdir);
         if (!targetDir.exists() && !targetDir.mkdirs()) {
-            File appDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
-            targetDir = new File(appDir != null ? appDir : context.getFilesDir(), relativeSubdir);
+            File appDir = getContext().getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+            targetDir = new File(appDir != null ? appDir : getContext().getFilesDir(), relativeSubdir);
             //noinspection ResultOfMethodCallIgnored
             targetDir.mkdirs();
         }
         File targetFile = new File(targetDir, fileName);
-        try (InputStream in = new FileInputStream(sourceFile);
-             OutputStream out = new FileOutputStream(targetFile)) {
-            byte[] buffer = new byte[65536];
-            int read;
-            while ((read = in.read(buffer)) != -1) {
-                out.write(buffer, 0, read);
-            }
+        try (OutputStream out = new FileOutputStream(targetFile)) {
+            copyStream(source, out);
         }
         return targetFile.getAbsolutePath();
+    }
+
+    private String saveInputStream(String subfolder, String fileName, String mimeType, InputStream source)
+        throws IOException {
+        Uri treeUri = getSavedBaseTreeUri();
+        if (treeUri != null) {
+            return saveStreamToTree(treeUri, subfolder, fileName, mimeType, source);
+        }
+        return saveStreamToDownloads(subfolder, fileName, mimeType, source);
+    }
+
+    @PluginMethod
+    public void getBaseDirectory(PluginCall call) {
+        Uri treeUri = getSavedBaseTreeUri();
+        JSObject result = new JSObject();
+        result.put("configured", treeUri != null);
+        result.put("uri", treeUri != null ? treeUri.toString() : null);
+        result.put("label", treeUri != null ? formatTreeLabel(treeUri) : null);
+        call.resolve(result);
+    }
+
+    @PluginMethod
+    public void clearBaseDirectory(PluginCall call) {
+        getPrefs().edit().remove(KEY_BASE_TREE_URI).apply();
+        JSObject result = new JSObject();
+        result.put("cleared", true);
+        call.resolve(result);
+    }
+
+    @PluginMethod
+    public void pickBaseDirectory(PluginCall call) {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        intent.addFlags(
+            Intent.FLAG_GRANT_READ_URI_PERMISSION
+                | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+        );
+        startActivityForResult(call, intent, "onBaseDirectoryPicked");
+    }
+
+    @ActivityCallback
+    private void onBaseDirectoryPicked(PluginCall call, ActivityResult result) {
+        if (call == null) {
+            return;
+        }
+        if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null) {
+            JSObject canceled = new JSObject();
+            canceled.put("canceled", true);
+            call.resolve(canceled);
+            return;
+        }
+        Uri treeUri = result.getData().getData();
+        if (treeUri == null) {
+            call.reject("Nenhuma pasta foi selecionada.");
+            return;
+        }
+        try {
+            int flags = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+            getContext().getContentResolver().takePersistableUriPermission(treeUri, flags);
+        } catch (SecurityException ignored) {
+            // Some document providers grant temporary permissions; still try saving.
+        }
+        getPrefs().edit().putString(KEY_BASE_TREE_URI, treeUri.toString()).apply();
+
+        JSObject out = new JSObject();
+        out.put("canceled", false);
+        out.put("uri", treeUri.toString());
+        out.put("label", formatTreeLabel(treeUri));
+        call.resolve(out);
+    }
+
+    @PluginMethod
+    public void saveTextFile(PluginCall call) {
+        String rawName = call.getString("fileName", "lista_identificacoes.txt");
+        String content = call.getString("content", "");
+        String rawFolder = call.getString("folder", "");
+        String safeName = sanitizeName(rawName, "lista_identificacoes.txt");
+        String subfolder = rawFolder != null ? rawFolder.trim() : "";
+
+        executor.execute(() -> {
+            try (InputStream in = new ByteArrayInputStream(content.getBytes(StandardCharsets.UTF_8))) {
+                String savedPath = saveInputStream(subfolder, safeName, "text/plain", in);
+                JSObject result = new JSObject();
+                result.put("path", savedPath);
+                result.put("fileName", safeName);
+                call.resolve(result);
+            } catch (Exception ex) {
+                call.reject("Falha ao salvar arquivo de texto: " + ex.getMessage(), ex);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void openFolder(PluginCall call) {
+        Activity activity = getActivity();
+        if (activity == null) {
+            call.reject("Atividade Android indisponível.");
+            return;
+        }
+        Uri treeUri = getSavedBaseTreeUri();
+        try {
+            if (treeUri != null) {
+                Uri docUri = DocumentsContract.buildDocumentUriUsingTree(
+                    treeUri,
+                    DocumentsContract.getTreeDocumentId(treeUri)
+                );
+                Intent openTree = new Intent(Intent.ACTION_VIEW);
+                openTree.setDataAndType(docUri, DocumentsContract.Document.MIME_TYPE_DIR);
+                openTree.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                if (openTree.resolveActivity(activity.getPackageManager()) != null) {
+                    activity.startActivity(openTree);
+                    JSObject ok = new JSObject();
+                    ok.put("opened", true);
+                    ok.put("label", formatTreeLabel(treeUri));
+                    call.resolve(ok);
+                    return;
+                }
+            }
+
+            Intent downloadsIntent = new Intent(DownloadManager.ACTION_VIEW_DOWNLOADS);
+            downloadsIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            activity.startActivity(downloadsIntent);
+            JSObject ok = new JSObject();
+            ok.put("opened", true);
+            ok.put("label", "Downloads/Listen");
+            call.resolve(ok);
+        } catch (Exception ex) {
+            call.reject("Não foi possível abrir o gerenciador de arquivos: " + ex.getMessage(), ex);
+        }
     }
 
     @PluginMethod
@@ -260,7 +487,10 @@ public class LocalMediaDownloaderPlugin extends Plugin {
                     ? (lower.endsWith(".m4a") ? "audio/mp4" : "audio/mpeg")
                     : "video/mp4";
 
-                String savedPath = saveToDownloads(getContext(), outputFile, folder, fileName, mimeType);
+                String savedPath;
+                try (InputStream in = new FileInputStream(outputFile)) {
+                    savedPath = saveInputStream(folder, fileName, mimeType, in);
+                }
                 JSObject result = new JSObject();
                 result.put("path", savedPath);
                 result.put("fileName", fileName);

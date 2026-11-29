@@ -1,4 +1,4 @@
-const CACHE_NAME = "listen-shell-v8";
+const CACHE_NAME = "listen-shell-v9";
 const APP_SHELL = [
   "/",
   "/manifest.webmanifest",
