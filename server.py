@@ -40,38 +40,45 @@ def _youtube_url_is_valid(value: str) -> bool:
 
 
 def _download_options(kind: str, quality: int, directory: Path) -> dict[str, Any]:
-    if kind == "audio":
-        options: dict[str, Any] = {
-            "format": "bestaudio/best",
-            "postprocessors": [{
-                "key": "FFmpegExtractAudio",
-                "preferredcodec": "mp3",
-                "preferredquality": "192",
-            }],
-        }
-    else:
-        height = quality if quality in {720, 1080, 1440, 2160} else 2160
-        options = {
-            "format": (
-                f"bv*[height<={height}][ext=mp4]+ba[ext=m4a]/"
-                f"b[height<={height}][ext=mp4]/bv*[height<={height}]+ba/b[height<={height}]/b[ext=mp4]"
-            ),
-            "format_sort": ["res", "vcodec:avc", "acodec:m4a"],
-            "merge_output_format": "mp4",
-        }
-
     try:
         import imageio_ffmpeg
         ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
     except (ImportError, OSError):
         ffmpeg = shutil.which("ffmpeg")
 
-    if kind == "audio" and not ffmpeg:
-        raise RuntimeError("FFmpeg não foi encontrado; instale imageio-ffmpeg ou FFmpeg.")
+    if kind == "audio":
+        if ffmpeg:
+            options: dict[str, Any] = {
+                "format": "bestaudio/best",
+                "postprocessors": [{
+                    "key": "FFmpegExtractAudio",
+                    "preferredcodec": "mp3",
+                    "preferredquality": "192",
+                }],
+            }
+        else:
+            options = {
+                "format": "ba[ext=m4a]/ba[ext=webm]/bestaudio/best",
+            }
+    else:
+        height = quality if quality in {720, 1080, 1440, 2160} else 2160
+        if ffmpeg:
+            options = {
+                "format": (
+                    f"bv*[height<={height}][ext=mp4]+ba[ext=m4a]/"
+                    f"b[height<={height}][ext=mp4]/bv*[height<={height}]+ba/b[height<={height}]/b[ext=mp4]"
+                ),
+                "format_sort": ["res", "vcodec:avc", "acodec:m4a"],
+                "merge_output_format": "mp4",
+            }
+        else:
+            options = {
+                "format": f"b[height<={height}][ext=mp4]/b[ext=mp4]/b",
+                "format_sort": ["res", "vcodec:avc", "acodec:m4a"],
+            }
 
     options.update({
         "outtmpl": str(directory / "%(title).160B [%(id)s].%(ext)s"),
-        "ffmpeg_location": ffmpeg,
         "quiet": True,
         "no_warnings": True,
         "noprogress": True,
@@ -81,6 +88,8 @@ def _download_options(kind: str, quality: int, directory: Path) -> dict[str, Any
         "fragment_retries": 2,
         "socket_timeout": 30,
     })
+    if ffmpeg:
+        options["ffmpeg_location"] = ffmpeg
     if os.getenv("VERCEL"):
         options["max_filesize"] = SERVERLESS_DOWNLOAD_LIMIT
     return options
@@ -415,13 +424,6 @@ def download_media():
     if kind not in {"audio", "video"}:
         return jsonify(error="Escolha áudio ou vídeo.", code="invalid_format"), 400
 
-    if os.getenv("VERCEL") and not shutil.which("ffmpeg"):
-        try:
-            import imageio_ffmpeg
-            imageio_ffmpeg.get_ffmpeg_exe()
-        except (ImportError, OSError):
-            return jsonify(error="FFmpeg não está disponível neste servidor.", code="ffmpeg_missing"), 503
-
     output_dir = Path(tempfile.mkdtemp(prefix="listen-media-"))
     try:
         import yt_dlp
@@ -433,7 +435,7 @@ def download_media():
             entries = info.get("entries") or []
             info = entries[0] if entries else None
 
-        extensions = {".mp3"} if kind == "audio" else {".mp4"}
+        extensions = {".mp3", ".m4a", ".webm", ".opus", ".ogg"} if kind == "audio" else {".mp4", ".webm", ".mkv"}
         files = [path for path in output_dir.iterdir()
                  if path.is_file() and path.suffix.lower() in extensions]
         if not info or not files:
@@ -448,8 +450,18 @@ def download_media():
                 code="serverless_size_limit",
             ), 413
 
-        safe_name = secure_filename(file_path.name) or ("listen.mp3" if kind == "audio" else "listen.mp4")
-        mimetype = "audio/mpeg" if kind == "audio" else "video/mp4"
+        suffix = file_path.suffix.lower()
+        safe_name = secure_filename(file_path.name) or f"listen{suffix or ('.mp3' if kind == 'audio' else '.mp4')}"
+        mimetypes = {
+            ".mp3": "audio/mpeg",
+            ".m4a": "audio/mp4",
+            ".webm": "audio/webm" if kind == "audio" else "video/webm",
+            ".opus": "audio/ogg",
+            ".ogg": "audio/ogg",
+            ".mp4": "video/mp4",
+            ".mkv": "video/x-matroska",
+        }
+        mimetype = mimetypes.get(suffix, "audio/mpeg" if kind == "audio" else "video/mp4")
         response = send_file(file_path, mimetype=mimetype, as_attachment=True, download_name=safe_name)
         response.headers["Cache-Control"] = "private, no-store"
         file_stream = response.response

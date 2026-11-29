@@ -516,6 +516,22 @@ class ServerTestCase(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.get_json()["ok"])
 
+    def test_download_audio_without_ffmpeg_returns_m4a(self):
+        fake_module = self._fake_yt_dlp("m4a", 64)
+        with patch.dict(os.environ, {"VERCEL": "1"}), patch.dict(
+            sys.modules, {"yt_dlp": fake_module, "imageio_ffmpeg": None}
+        ), patch("server.shutil.which", return_value=None):
+            options = server._download_options("audio", 2160, Path(tempfile.gettempdir()))
+            self.assertNotIn("postprocessors", options)
+            response = self.client.get(
+                "/api/download",
+                query_string={"url": "https://youtu.be/example", "kind": "audio"},
+                buffered=True,
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.mimetype, "audio/mp4")
+        response.close()
+
 
 if __name__ == "__main__":
     unittest.main()
