@@ -264,7 +264,7 @@ def _resolve_youtube_video_url(title: str | None, artist: str | None) -> str | N
             "noplaylist": True,
             "extract_flat": "in_playlist",
             "retries": 0,
-            "socket_timeout": 6,
+            "socket_timeout": 3 if os.getenv("VERCEL") else 6,
         }
         with yt_dlp.YoutubeDL(options) as downloader:
             info = downloader.extract_info(f"ytsearch1:{query}", download=False)

@@ -508,6 +508,14 @@ class ServerTestCase(unittest.TestCase):
             url = server._resolve_youtube_video_url("Bohemian Rhapsody", "Queen")
         self.assertEqual(url, "https://www.youtube.com/watch?v=fJ9rUzIMcZQ")
 
+    def test_vercel_api_entrypoint_exposes_flask_app(self):
+        import importlib
+        api_index = importlib.import_module("api.index")
+        self.assertIs(api_index.app, server.app)
+        response = api_index.app.test_client().get("/api/status")
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.get_json()["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()
