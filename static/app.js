@@ -72,6 +72,8 @@ const elements = {
   cancel: $("#cancel"),
   uploadBtn: $("#uploadBtn"),
   audioFile: $("#audioFile"),
+  micPickerWrap: $("#micPickerWrap"),
+  micSelect: $("#micSelect"),
   once: $("#once"),
   continuous: $("#continuous"),
   meterWrap: $("#meterWrap"),
@@ -146,6 +148,7 @@ const state = {
   baseDirHandle: null,
   youtubeConfigured: false,
   youtubeConnected: false,
+  selectedMicId: "",
 };
 
 function toast(message) {
@@ -244,12 +247,24 @@ function releaseAudioResources() {
   }
 
   if (state.recorder) {
-    state.recorder.state = "inactive";
+    const rec = state.recorder;
+    rec.state = "inactive";
     try {
-      state.recorder.processor.disconnect();
-      state.recorder.source.disconnect();
-      state.recorder.analyser.disconnect();
-      state.recorder.context.close();
+      if (rec.mediaRecorder && rec.mediaRecorder.state !== "inactive") {
+        rec.mediaRecorder.ondataavailable = null;
+        rec.mediaRecorder.onstop = null;
+        rec.mediaRecorder.stop();
+      }
+    } catch {
+      // Ignore MediaRecorder stop errors.
+    }
+    try {
+      rec.processor?.disconnect();
+      rec.source?.disconnect();
+      rec.analyser?.disconnect();
+      if (rec.context && rec.context.state !== "closed") {
+        rec.context.close();
+      }
     } catch {
       // Ignore cleanup errors on already-closed nodes.
     }
@@ -287,18 +302,86 @@ function buildMeterBars() {
   elements.meterBars.replaceChildren(fragment);
 }
 
+function pickRecorderMimeType() {
+  if (typeof window.MediaRecorder !== "function") return null;
+  const candidates = [
+    { mimeType: "audio/webm;codecs=opus", ext: "webm" },
+    { mimeType: "audio/webm", ext: "webm" },
+    { mimeType: "audio/mp4", ext: "m4a" },
+    { mimeType: "audio/ogg;codecs=opus", ext: "ogg" },
+  ];
+  if (typeof MediaRecorder.isTypeSupported === "function") {
+    for (const candidate of candidates) {
+      if (MediaRecorder.isTypeSupported(candidate.mimeType)) {
+        return candidate;
+      }
+    }
+  }
+  return { mimeType: "", ext: "webm" };
+}
+
+async function refreshMicrophoneList(activeDeviceId = "") {
+  if (!navigator.mediaDevices?.enumerateDevices) return;
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    const mics = devices.filter((d) => d.kind === "audioinput");
+    if (!mics.length) {
+      elements.micPickerWrap.classList.add("hidden");
+      return;
+    }
+    const hasLabels = mics.some((d) => d.label);
+    if (!hasLabels && mics.length <= 1) {
+      elements.micPickerWrap.classList.add("hidden");
+      return;
+    }
+
+    const preferred = activeDeviceId || state.selectedMicId || "";
+    const fragment = document.createDocumentFragment();
+    const defaultOpt = document.createElement("option");
+    defaultOpt.value = "";
+    defaultOpt.textContent = "Padrão do sistema";
+    fragment.appendChild(defaultOpt);
+
+    mics.forEach((mic, index) => {
+      if (!mic.deviceId || mic.deviceId === "default") return;
+      const opt = document.createElement("option");
+      opt.value = mic.deviceId;
+      opt.textContent = mic.label || `Microfone ${index + 1}`;
+      fragment.appendChild(opt);
+    });
+
+    elements.micSelect.replaceChildren(fragment);
+    if (preferred && Array.from(elements.micSelect.options).some((o) => o.value === preferred)) {
+      elements.micSelect.value = preferred;
+      state.selectedMicId = preferred;
+    } else {
+      elements.micSelect.value = "";
+    }
+    elements.micPickerWrap.classList.remove("hidden");
+  } catch {
+    // Ignore device enumeration errors.
+  }
+}
+
 function animateMeter() {
   if (state.phase !== "listening" || !state.recorder) return;
 
   const { analyser, freqData } = state.recorder;
-  analyser.getByteFrequencyData(freqData);
-
   const bars = elements.meterBars.children;
-  const step = Math.max(1, Math.floor(freqData.length / bars.length));
-  for (let i = 0; i < bars.length; i += 1) {
-    const value = freqData[i * step] || 0;
-    const height = Math.max(4, Math.round((value / 255) * 28));
-    bars[i].style.height = `${height}px`;
+  if (analyser && freqData) {
+    analyser.getByteFrequencyData(freqData);
+    const step = Math.max(1, Math.floor(freqData.length / bars.length));
+    for (let i = 0; i < bars.length; i += 1) {
+      const value = freqData[i * step] || 0;
+      const height = Math.max(4, Math.round((value / 255) * 28));
+      bars[i].style.height = `${height}px`;
+    }
+  } else {
+    const pulse = (Date.now() % 1000) / 1000;
+    for (let i = 0; i < bars.length; i += 1) {
+      const wave = Math.abs(Math.sin((pulse + i * 0.08) * Math.PI));
+      bars[i].style.height = `${Math.max(4, Math.round(wave * 18))}px`;
+    }
   }
 
   const elapsed = Date.now() - state.captureStartedAt;
@@ -347,13 +430,6 @@ async function startCapture(sourceType = "microphone") {
 
   let context = null;
   try {
-    // Create and resume Web Audio during the click gesture. Some browsers block
-    // AudioContext creation when it happens only after the permission prompt.
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtx) throw new Error("Este navegador não oferece suporte ao processamento de áudio.");
-    context = new AudioCtx();
-    await context.resume();
-
     let stream;
     if (captureYoutubeTab) {
       stream = await navigator.mediaDevices.getDisplayMedia({
@@ -363,20 +439,24 @@ async function startCapture(sourceType = "microphone") {
         systemAudio: "include",
       });
     } else {
+      const audioConstraints = {
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false,
+      };
+      if (state.selectedMicId) {
+        audioConstraints.deviceId = { exact: state.selectedMicId };
+      }
       try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          audio: {
-            echoCancellation: false,
-            noiseSuppression: false,
-            autoGainControl: false,
-          },
-        });
+        stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints });
       } catch (constraintErr) {
         if (
           constraintErr?.name === "OverconstrainedError" ||
           constraintErr?.name === "NotSupportedError" ||
-          constraintErr?.name === "TypeError"
+          constraintErr?.name === "TypeError" ||
+          constraintErr?.name === "NotFoundError"
         ) {
+          state.selectedMicId = "";
           stream = await navigator.mediaDevices.getUserMedia({ audio: true });
         } else {
           throw constraintErr;
@@ -384,30 +464,104 @@ async function startCapture(sourceType = "microphone") {
       }
     }
 
-    if (captureYoutubeTab && stream.getAudioTracks().length === 0) {
+    const audioTracks = stream.getAudioTracks();
+    if (audioTracks.length === 0) {
       stream.getTracks().forEach((track) => track.stop());
-      const error = new Error("A captura veio sem áudio. Selecione a aba do YouTube e marque “Compartilhar áudio da aba”.");
+      const error = new Error(
+        captureYoutubeTab
+          ? "A captura veio sem áudio. Selecione a aba do YouTube e marque “Compartilhar áudio da aba”."
+          : "Nenhuma faixa de áudio foi recebida do microfone selecionado."
+      );
       error.name = "NoSharedAudioError";
       throw error;
     }
 
     if (currentSession !== state.sessionId) {
       stream.getTracks().forEach((track) => track.stop());
-      await context.close().catch(() => {});
       return;
     }
 
     state.stream = stream;
 
-    await context.resume();
+    if (!captureYoutubeTab) {
+      const activeId = audioTracks[0].getSettings?.().deviceId || "";
+      refreshMicrophoneList(activeId);
+    }
 
-    const source = context.createMediaStreamSource(stream);
-    const analyser = context.createAnalyser();
-    analyser.fftSize = 64;
-    const inputChannels = Math.max(1, Math.min(2, source.channelCount || 1));
-    const processor = context.createScriptProcessor(4096, inputChannels, 1);
+    const audioOnlyStream = new MediaStream(audioTracks);
+    const recorderSpec = pickRecorderMimeType();
+    let mediaRecorder = null;
+    const mediaChunks = [];
 
-    state.chunks = [];
+    if (recorderSpec) {
+      try {
+        mediaRecorder = recorderSpec.mimeType
+          ? new MediaRecorder(audioOnlyStream, { mimeType: recorderSpec.mimeType })
+          : new MediaRecorder(audioOnlyStream);
+        mediaRecorder.ondataavailable = (event) => {
+          if (event.data && event.data.size > 0) {
+            mediaChunks.push(event.data);
+          }
+        };
+        mediaRecorder.start(250);
+      } catch {
+        mediaRecorder = null;
+      }
+    }
+
+    // Visual meter via Web Audio (optional when MediaRecorder is active;
+    // falls back to ScriptProcessorNode WAV recording only if MediaRecorder is unavailable).
+    let source = null;
+    let analyser = null;
+    let processor = null;
+    let freqData = null;
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+
+    if (AudioCtx) {
+      try {
+        context = new AudioCtx();
+        await context.resume().catch(() => {});
+        source = context.createMediaStreamSource(audioOnlyStream);
+        analyser = context.createAnalyser();
+        analyser.fftSize = 64;
+        freqData = new Uint8Array(analyser.frequencyBinCount);
+        source.connect(analyser);
+
+        if (!mediaRecorder) {
+          const inputChannels = Math.max(1, Math.min(2, source.channelCount || 1));
+          processor = context.createScriptProcessor(4096, inputChannels, 1);
+          state.chunks = [];
+          processor.onaudioprocess = (event) => {
+            if (state.recorder?.state === "recording") {
+              const channels = event.inputBuffer.numberOfChannels;
+              const length = event.inputBuffer.length;
+              if (channels <= 1) {
+                state.chunks.push(new Float32Array(event.inputBuffer.getChannelData(0)));
+              } else {
+                const mixed = new Float32Array(length);
+                for (let c = 0; c < channels; c += 1) {
+                  const channelData = event.inputBuffer.getChannelData(c);
+                  for (let i = 0; i < length; i += 1) {
+                    mixed[i] += channelData[i] / channels;
+                  }
+                }
+                state.chunks.push(mixed);
+              }
+            }
+            event.outputBuffer.getChannelData(0).fill(0);
+          };
+          analyser.connect(processor);
+          processor.connect(context.destination);
+        }
+      } catch {
+        if (!mediaRecorder) {
+          throw new Error("Este navegador não oferece suporte ao processamento de áudio.");
+        }
+      }
+    } else if (!mediaRecorder) {
+      throw new Error("Este navegador não oferece suporte à gravação de áudio.");
+    }
+
     state.captureStartedAt = Date.now();
     state.recorder = {
       state: "recording",
@@ -415,39 +569,22 @@ async function startCapture(sourceType = "microphone") {
       source,
       analyser,
       processor,
-      sampleRate: context.sampleRate,
+      mediaRecorder,
+      mediaChunks,
+      mimeType: mediaRecorder?.mimeType || recorderSpec?.mimeType || "audio/webm",
+      ext: recorderSpec?.ext || "webm",
+      sampleRate: context?.sampleRate || 48000,
       sourceType,
-      freqData: new Uint8Array(analyser.frequencyBinCount),
+      freqData,
     };
 
-    processor.onaudioprocess = (event) => {
-      if (state.recorder?.state === "recording") {
-        const channels = event.inputBuffer.numberOfChannels;
-        const length = event.inputBuffer.length;
-        if (channels <= 1) {
-          state.chunks.push(new Float32Array(event.inputBuffer.getChannelData(0)));
-        } else {
-          const mixed = new Float32Array(length);
-          for (let c = 0; c < channels; c += 1) {
-            const channelData = event.inputBuffer.getChannelData(c);
-            for (let i = 0; i < length; i += 1) {
-              mixed[i] += channelData[i] / channels;
-            }
-          }
-          state.chunks.push(mixed);
-        }
-      }
-      event.outputBuffer.getChannelData(0).fill(0);
-    };
-
-    source.connect(analyser);
-    analyser.connect(processor);
-    processor.connect(context.destination);
-
+    const activeMicLabel = !captureYoutubeTab ? audioTracks[0].label : "";
     setStatus(captureYoutubeTab ? "Captando áudio do YouTube…" : "Ouvindo pelo microfone…", "listening");
     elements.meterLabel.textContent = captureYoutubeTab
       ? "Captando áudio da aba compartilhada"
-      : "Captando áudio ambiente";
+      : activeMicLabel
+        ? `Ouvindo: ${activeMicLabel}`
+        : "Captando áudio ambiente";
     elements.progressFill.style.width = "0%";
     animateMeter();
 
@@ -593,8 +730,59 @@ function encodeWav(samples, sampleRate) {
 async function finishCapture(expectedSession) {
   if (expectedSession !== state.sessionId || !state.recorder) return;
 
-  const sourceRate = state.recorder.sampleRate;
-  const sourceType = state.recorder.sourceType;
+  const rec = state.recorder;
+  const sourceRate = rec.sampleRate;
+  const sourceType = rec.sourceType;
+  const mediaRecorder = rec.mediaRecorder;
+  const mediaChunks = rec.mediaChunks;
+  const mimeType = rec.mimeType;
+  const ext = rec.ext || "webm";
+
+  if (mediaRecorder) {
+    rec.state = "stopping";
+    await new Promise((resolve) => {
+      if (mediaRecorder.state === "inactive") {
+        resolve();
+        return;
+      }
+      const timeoutId = setTimeout(resolve, 1500);
+      mediaRecorder.addEventListener(
+        "stop",
+        () => {
+          clearTimeout(timeoutId);
+          resolve();
+        },
+        { once: true }
+      );
+      try {
+        mediaRecorder.stop();
+      } catch {
+        clearTimeout(timeoutId);
+        resolve();
+      }
+    });
+
+    releaseAudioResources();
+    if (expectedSession !== state.sessionId) return;
+
+    const blob = new Blob(mediaChunks, { type: mimeType || "audio/webm" });
+    if (!blob.size) {
+      state.phase = "idle";
+      updateControls();
+      setStatus("Nenhum áudio captado", "error");
+      toast(
+        sourceType === "youtube-tab"
+          ? "Nenhum áudio recebido da aba. Confira se o YouTube está tocando e se o áudio foi compartilhado."
+          : "O microfone não enviou dados de áudio. Troque o microfone selecionado ou verifique as permissões do sistema."
+      );
+      scheduleContinuousIfNeeded(expectedSession);
+      return;
+    }
+
+    await recognizeAudio(blob, `sample.${ext}`, expectedSession);
+    return;
+  }
+
   const recordedChunks = state.chunks;
   state.chunks = [];
   releaseAudioResources();
@@ -1507,6 +1695,11 @@ function bindEvents() {
   elements.continuous.addEventListener("click", () => setMode("continuous"));
   elements.listen.addEventListener("click", () => startCapture());
   elements.youtubeCaptureBtn.addEventListener("click", () => startCapture("youtube-tab"));
+  elements.micSelect.addEventListener("change", () => {
+    state.selectedMicId = elements.micSelect.value || "";
+    const label = elements.micSelect.selectedOptions?.[0]?.textContent || "Padrão do sistema";
+    toast(`Microfone selecionado: ${label}`);
+  });
   elements.cancel.addEventListener("click", () => {
     if (state.mode === "continuous") {
       setMode("once");
@@ -1735,6 +1928,10 @@ async function init() {
   updateControls();
   handleYoutubeRedirectFeedback();
   checkServerStatus();
+  refreshMicrophoneList();
+  if (navigator.mediaDevices?.addEventListener) {
+    navigator.mediaDevices.addEventListener("devicechange", () => refreshMicrophoneList());
+  }
   if ("serviceWorker" in navigator && !isNativeApp) {
     navigator.serviceWorker.register("/sw.js").catch(() => {});
   }

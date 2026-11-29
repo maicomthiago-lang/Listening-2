@@ -278,6 +278,27 @@ a:focus-visible {
   font-size: 12px !important;
 }
 
+.mic-picker {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 12px;
+  font-size: 12px;
+  color: var(--muted);
+  max-width: 100%;
+}
+
+.mic-picker select {
+  background: #0d0f15;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 5px 10px;
+  color: var(--text);
+  font-size: 12px;
+  max-width: 280px;
+}
+
 .cancel-btn {
   border-color: #ff7b8955;
   color: #ffb3bc;
