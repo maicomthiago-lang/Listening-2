@@ -2,7 +2,7 @@ import {historyStorageReady} from "./history-storage.js";
 
 const $ = (selector) => document.querySelector(selector);
 const isNativeApp = Boolean(window.Capacitor?.isNativePlatform?.());
-const NATIVE_API_BASE = ""; // Configure a URL HTTPS do backend antes de gerar o APK.
+const NATIVE_API_BASE = "https://listening-2.vercel.app";
 const API_BASE = isNativeApp ? (window.LISTEN_API_BASE || NATIVE_API_BASE) : "";
 const DOWNLOAD_API_BASE = window.LISTEN_DOWNLOAD_API_BASE || API_BASE;
 const apiUrl = path => new URL(path, API_BASE || location.origin).toString();
@@ -1012,6 +1012,34 @@ async function downloadMediaToAndroid(
   quality = youtubeDownloadQuality(),
   song = state.currentSong
 ) {
+  const localPlugin = window.Capacitor?.Plugins?.LocalMediaDownloader;
+  if (localPlugin && typeof localPlugin.download === "function") {
+    const payload = {
+      url: typeof sourceUrl === "string" ? sourceUrl : "",
+      title: typeof sourceUrl === "string" ? (song?.title || "") : (sourceUrl?.title || song?.title || ""),
+      artist: typeof sourceUrl === "string" ? (song?.artist || "") : (sourceUrl?.artist || song?.artist || ""),
+      kind,
+      quality: Number(quality) || 2160,
+      folder: sanitizeFolderName(folderName || "Downloads"),
+    };
+    let listener = null;
+    try {
+      if (typeof localPlugin.addListener === "function") {
+        listener = await localPlugin.addListener("downloadProgress", ({ percent }) => {
+          if (typeof percent === "number") {
+            toast(`Baixando no aparelho: ${percent}%`);
+          }
+        });
+      }
+      const result = await localPlugin.download(payload);
+      return result?.path || `Downloads/Listen/${payload.folder}`;
+    } finally {
+      if (listener && typeof listener.remove === "function") {
+        await listener.remove().catch(() => {});
+      }
+    }
+  }
+
   const [{ Filesystem, Directory }, { FileTransfer }] = await Promise.all([
     import("@capacitor/filesystem"),
     import("@capacitor/file-transfer"),
