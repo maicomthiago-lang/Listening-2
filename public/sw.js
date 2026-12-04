@@ -1,8 +1,8 @@
-const CACHE_NAME = "listen-shell-v9";
+const CACHE_NAME = "listen-shell-v11";
 const APP_SHELL = [
   "/",
   "/manifest.webmanifest",
-  "/static/icons/icon.svg",
+  "/static/icons/logo.png",
   "/static/icons/icon-192.png",
   "/static/icons/icon-512.png",
 ];
