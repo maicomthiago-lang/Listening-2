@@ -488,7 +488,7 @@ async function startCapture(sourceType = "microphone") {
 
     state.stream = stream;
 
-    if (!captureYoutubeTab) {
+    if (!captureYoutubeTab && !isNativeApp) {
       const activeId = audioTracks[0].getSettings?.().deviceId || "";
       refreshMicrophoneList(activeId);
     }
@@ -515,14 +515,16 @@ async function startCapture(sourceType = "microphone") {
     }
 
     // Visual meter via Web Audio (optional when MediaRecorder is active;
-    // falls back to ScriptProcessorNode WAV recording only if MediaRecorder is unavailable).
+    // skip AudioContext on Android native app when MediaRecorder works so we
+    // never request playback AudioFocus and pause music playing in other apps).
     let source = null;
     let analyser = null;
     let processor = null;
     let freqData = null;
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    const shouldCreateAudioContext = Boolean(AudioCtx) && !(isNativeApp && mediaRecorder);
 
-    if (AudioCtx) {
+    if (shouldCreateAudioContext) {
       try {
         context = new AudioCtx();
         await context.resume().catch(() => {});
@@ -2095,12 +2097,14 @@ async function init() {
   updateControls();
   handleYoutubeRedirectFeedback();
   checkServerStatus();
-  refreshMicrophoneList();
-  if (navigator.mediaDevices?.addEventListener) {
-    navigator.mediaDevices.addEventListener("devicechange", () => refreshMicrophoneList());
-  }
-  if ("serviceWorker" in navigator && !isNativeApp) {
-    navigator.serviceWorker.register("/sw.js").catch(() => {});
+  if (!isNativeApp) {
+    refreshMicrophoneList();
+    if (navigator.mediaDevices?.addEventListener) {
+      navigator.mediaDevices.addEventListener("devicechange", () => refreshMicrophoneList());
+    }
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("/sw.js").catch(() => {});
+    }
   }
 }
 
